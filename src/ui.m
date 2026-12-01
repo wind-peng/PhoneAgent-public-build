@@ -32,6 +32,30 @@ static UILabel *paSectionLabel(NSString *text) {
     l.textColor = UIColor.secondaryLabelColor; l.numberOfLines = 0;
     return l;
 }
+// 聊天气泡:mine=YES 是用户发出的任务(右侧蓝色),否则是执行步骤/系统提示(左侧卡片色)
+static UIView *paBubble(NSString *text, BOOL mine) {
+    UILabel *l = [UILabel new];
+    l.text = text; l.numberOfLines = 0; l.font = [UIFont systemFontOfSize:15];
+    l.textColor = mine ? UIColor.whiteColor : UIColor.labelColor;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *bubble = [UIView new];
+    bubble.backgroundColor = mine ? UIColor.systemBlueColor : UIColor.secondarySystemGroupedBackgroundColor;
+    bubble.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) bubble.layer.cornerCurve = kCACornerCurveContinuous;
+    bubble.translatesAutoresizingMaskIntoConstraints = NO;
+    [bubble addSubview:l];
+    [bubble.widthAnchor constraintLessThanOrEqualToConstant:280].active = YES;
+    [NSLayoutConstraint activateConstraints:@[
+        [l.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:10],
+        [l.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
+        [l.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
+        [l.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14]]];
+    UIView *spacer = [UIView new];
+    [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews: mine ? @[spacer, bubble] : @[bubble, spacer]];
+    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentTop; row.spacing = 0;
+    return row;
+}
 
 #pragma mark - 界面
 
@@ -760,21 +784,28 @@ static NSData *attachJPEG(UIImage *img) {
 @end
 
 @interface VC : UIViewController <UITextViewDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
-@property (nonatomic, strong) UIButton *provBtn, *micBtn;
-@property (nonatomic, strong) UITextField *keyF, *baseF, *modelF;
+@property (nonatomic, strong) UIButton *micBtn;
 @property (nonatomic, strong) UITextView *taskTV;
-@property (nonatomic, strong) UILabel *phLabel, *attLabel, *log;
+@property (nonatomic, strong) UILabel *phLabel, *attLabel;
+@property (nonatomic, strong) UIScrollView *chatScroll;
+@property (nonatomic, strong) UIStackView *chatStack;
+@property (nonatomic, strong) NSLayoutConstraint *taskTVHeight;
 @property (nonatomic, strong) PAVoice *voice;
 @property (nonatomic, copy) NSString *voiceBase;
 @property (nonatomic, strong) UIView *closingView, *guardView;
 @property (nonatomic, strong) UIAlertController *reqAlert;
 @end
 
-@implementation VC
+// ---- 设置页:模型/接口、播报与投屏、常用功能、后台与诊断、高级设置入口(从主界面搬过来,逻辑不变) ----
+@interface SettingsHubVC : UIViewController
+@property (nonatomic, strong) UIButton *provBtn;
+@property (nonatomic, strong) UITextField *keyF, *baseF, *modelF;
+@end
+@implementation SettingsHubVC
 - (UIButton *)btn:(NSString *)title action:(SEL)a {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
@@ -792,15 +823,33 @@ static NSData *attachJPEG(UIImage *img) {
     r.axis = UILayoutConstraintAxisHorizontal; r.distribution = UIStackViewDistributionFillEqually; r.spacing = 8;
     return r;
 }
-
+- (UIStackView *)switchRow:(NSString *)title key:(NSString *)key action:(SEL)action {
+    UILabel *l = [UILabel new];
+    l.text = title; l.font = [UIFont systemFontOfSize:15]; l.numberOfLines = 0;
+    [l setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *sw = [UISwitch new];
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    sw.on = [ud objectForKey:key] ? [ud boolForKey:key] : YES;
+    [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[l, sw]];
+    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.spacing = 10;
+    return row;
+}
+- (void)info:(NSString *)msg {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:nil message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
-    __weak VC *wself = self;
+    self.title = @"设置";
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(done)];
 
-    // 模型选择 + 各自的 API 设置
     self.provBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.provBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.provBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     self.provBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     UIButton *addBtn = [self btn:@"＋添加" action:@selector(onAddProvider)];
     UIButton *delBtn = [self btn:@"删除" action:@selector(onDeleteProvider)];
@@ -814,38 +863,6 @@ static NSData *attachJPEG(UIImage *img) {
     self.baseF = [self tf:@"接口地址" secure:NO];
     self.modelF = [self tf:@"模型名" secure:NO];
 
-    // 任务输入:多行文字 + 语音 + 附件
-    self.taskTV = [UITextView new];
-    self.taskTV.font = [UIFont systemFontOfSize:16];
-    self.taskTV.layer.borderWidth = 1; self.taskTV.layer.borderColor = UIColor.separatorColor.CGColor; self.taskTV.layer.cornerRadius = 8;
-    self.taskTV.delegate = self;
-    self.taskTV.text = @"";
-    self.phLabel = [UILabel new];
-    self.phLabel.text = @"输入任务,例如:打开淘宝,搜索保温杯,加入购物车。也可以点下面的麦克风说,或附上图片/文件让模型处理。";
-    self.phLabel.numberOfLines = 0; self.phLabel.font = [UIFont systemFontOfSize:15]; self.phLabel.textColor = UIColor.placeholderTextColor;
-    self.phLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.taskTV addSubview:self.phLabel];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.phLabel.topAnchor constraintEqualToAnchor:self.taskTV.topAnchor constant:8],
-        [self.phLabel.leadingAnchor constraintEqualToAnchor:self.taskTV.leadingAnchor constant:8],
-        [self.phLabel.widthAnchor constraintEqualToAnchor:self.taskTV.widthAnchor constant:-16],
-        [self.taskTV.heightAnchor constraintEqualToConstant:120]]];
-    self.micBtn = [self btn:@"🎤 语音输入" action:@selector(onMic)];
-    UIButton *attBtn = [self btn:@"📎 图片/文件" action:@selector(onAttach)];
-    self.attLabel = [UILabel new];
-    self.attLabel.numberOfLines = 0; self.attLabel.font = [UIFont systemFontOfSize:13]; self.attLabel.textColor = UIColor.secondaryLabelColor;
-    self.attLabel.hidden = YES;
-
-    UIButton *startBtn = [self btn:@"开始任务" action:@selector(onStart)];
-    UIButton *stopBtn = [self btn:@"停止任务" action:@selector(onStop)];
-    UIButton *memBtn = [self btn:@"记忆" action:@selector(onMemory)];
-    UIButton *resBtn = [self btn:@"上次结果" action:@selector(onLastResult)];
-    UIButton *safeBtn = [self btn:@"安全设置" action:@selector(onSafety)];
-    UIButton *expBtn = [self btn:@"经验库" action:@selector(onExp)];
-    UIButton *keepBtn = [self btn:@"后台保活 开/关" action:@selector(onKeep)];
-    UIButton *diagBtn = [self btn:@"诊断" action:@selector(onDiag)];
-
-    // 屏幕广播(截屏必需)
     UILabel *bl = [UILabel new];
     bl.numberOfLines = 0; bl.font = [UIFont systemFontOfSize:14];
     bl.text = @"屏幕广播(截屏必需):点右边按钮 → 选 PhoneAgent → 开始直播";
@@ -855,6 +872,9 @@ static NSData *attachJPEG(UIImage *img) {
     [pv.widthAnchor constraintEqualToConstant:56].active = YES;
     [pv.heightAnchor constraintEqualToConstant:56].active = YES;
     gPicker = pv;
+    UIStackView *brow = [[UIStackView alloc] initWithArrangedSubviews:@[bl, pv]];
+    brow.axis = UILayoutConstraintAxisHorizontal; brow.spacing = 10; brow.alignment = UIStackViewAlignmentCenter;
+
     UILabel *acl = [UILabel new];
     acl.text = @"任务时自动开启/关闭屏幕录制"; acl.font = [UIFont systemFontOfSize:15]; acl.numberOfLines = 0;
     UISwitch *acs = [UISwitch new];
@@ -864,6 +884,7 @@ static NSData *attachJPEG(UIImage *img) {
     UIStackView *acrow = [[UIStackView alloc] initWithArrangedSubviews:@[acl, acs]];
     acrow.axis = UILayoutConstraintAxisHorizontal; acrow.alignment = UIStackViewAlignmentCenter;
     acrow.distribution = UIStackViewDistributionEqualSpacing;
+
     UILabel *ttl = [UILabel new];
     ttl.text = @"任务结果自动语音朗读"; ttl.font = [UIFont systemFontOfSize:15]; ttl.numberOfLines = 0;
     UISwitch *tts = [UISwitch new];
@@ -872,32 +893,26 @@ static NSData *attachJPEG(UIImage *img) {
     UIStackView *ttsrow = [[UIStackView alloc] initWithArrangedSubviews:@[ttl, tts]];
     ttsrow.axis = UILayoutConstraintAxisHorizontal; ttsrow.alignment = UIStackViewAlignmentCenter;
     ttsrow.distribution = UIStackViewDistributionEqualSpacing;
+
     UIStackView *glmrow = [self switchRow:@"GLM 省时思考(平时 high,卡住时自动升到最高)" key:@"glm_adaptive_effort" action:@selector(onGLMAdaptive:)];
     UIStackView *attrow = [self switchRow:@"附件图只在第一步发送(省流量)" key:@"attach_first_only" action:@selector(onAttachFirstOnly:)];
-    UIStackView *brow = [[UIStackView alloc] initWithArrangedSubviews:@[bl, pv]];
-    brow.axis = UILayoutConstraintAxisHorizontal; brow.spacing = 10; brow.alignment = UIStackViewAlignmentCenter;
 
-    UILabel *tokenL = [UILabel new];
-    tokenL.font = [UIFont systemFontOfSize:12]; tokenL.textColor = UIColor.tertiaryLabelColor;
-    tokenL.text = [NSString stringWithFormat:@"快捷指令 token:%@", gToken];
-    self.log = [UILabel new];
-    self.log.numberOfLines = 0;
-    self.log.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    UIButton *memBtn = [self btn:@"记忆" action:@selector(onMemory)];
+    UIButton *resBtn = [self btn:@"上次结果" action:@selector(onLastResult)];
+    UIButton *safeBtn = [self btn:@"安全设置" action:@selector(onSafety)];
+    UIButton *expBtn = [self btn:@"经验库" action:@selector(onExp)];
+    UIButton *keepBtn = [self btn:@"后台保活 开/关" action:@selector(onKeep)];
+    UIButton *diagBtn = [self btn:@"诊断" action:@selector(onDiag)];
+    UIButton *advBtn = [self btn:@"高级设置(更多开关)" action:@selector(onAdvanced)];
 
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[
         paSectionLabel(@"模型与接口"), paCard(@[provRow, self.keyF, self.baseF, self.modelF], 10),
-        paSectionLabel(@"任务"), paCard(@[self.taskTV, [self row:@[self.micBtn, attBtn]], self.attLabel], 10),
-        paCard(@[[self row:@[startBtn, stopBtn]]], 0),
-        paSectionLabel(@"快捷功能"), paCard(@[[self row:@[memBtn, safeBtn]], [self row:@[expBtn, resBtn]]], 10),
         paSectionLabel(@"播报与投屏"), paCard(@[acrow, ttsrow, glmrow, attrow, brow], 12),
-        paSectionLabel(@"运行状态"), paCard(@[[self row:@[keepBtn, diagBtn]], tokenL, self.log], 10)]];
+        paSectionLabel(@"快捷功能"), paCard(@[[self row:@[memBtn, safeBtn]], [self row:@[expBtn, resBtn]]], 10),
+        paSectionLabel(@"其他"), paCard(@[[self row:@[keepBtn, diagBtn]], advBtn], 10)]];
     st.axis = UILayoutConstraintAxisVertical;
     st.spacing = PA_SECTION_SPACING;
     st.translatesAutoresizingMaskIntoConstraints = NO;
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    self.title = @"PhoneAgent";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
-        style:UIBarButtonItemStylePlain target:self action:@selector(onAdvanced)];
     UIScrollView *sv = [UIScrollView new];
     sv.translatesAutoresizingMaskIntoConstraints = NO;
     sv.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
@@ -914,56 +929,11 @@ static NSData *attachJPEG(UIImage *img) {
         [st.leadingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.leadingAnchor constant:16],
         [st.trailingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.trailingAnchor constant:-16]]];
 
-    // 通知:日志、结果窗口
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.say" object:nil queue:nil
-                                                usingBlock:^(NSNotification *n) { [wself say:[n.object description]]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.request" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [wself presentPendingRequest]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.requestDone" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [wself dismissRequestAlert]; [[PATTS shared] stop]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [wself presentPendingRequest]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.speak" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-        NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
-        if (!([u objectForKey:@"tts_on"] && ![u boolForKey:@"tts_on"])) [[PATTS shared] speak:[n.object description]];
-    }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.guard" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [wself setGuardOverlay:[n.object boolValue]]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.closing" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) { [wself setClosingOverlay:[n.object boolValue]]; }];
-    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.showResult" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *n) {
-        [wself showResult:[n.object description]];
-        NSUserDefaults *ud1 = NSUserDefaults.standardUserDefaults;
-        BOOL force = [n.userInfo[@"speak"] boolValue]; // 小窗模式不跳回时一定播报
-        if (force || !([ud1 objectForKey:@"tts_on"] && ![ud1 boolForKey:@"tts_on"])) [[PATTS shared] speak:gLastSpeechText];
-    }];
-
-    // 语音输入
-    self.voice = [PAVoice new];
-    self.voice.onText = ^(NSString *text) {
-        wself.taskTV.text = [(wself.voiceBase ?: @"") stringByAppendingString:text ?: @""];
-        wself.phLabel.hidden = wself.taskTV.text.length > 0;
-    };
-    self.voice.onState = ^(BOOL listening, NSString *msg) {
-        [wself.micBtn setTitle:listening ? @"⏹ 点击结束" : @"🎤 语音输入" forState:UIControlStateNormal];
-        if (msg.length && !listening) [wself say:msg];
-    };
-
     [self loadFields];
     [self buildProviderMenu];
-    [self refreshAttachLabel];
-
-    NSString *e1 = loadHID();
-    if (e1) [self say:[@"触摸初始化失败: " stringByAppendingString:e1]];
-    NSString *e2 = loadShot();
-    if (e2) [self say:[@"截屏初始化失败: " stringByAppendingString:e2]];
-    NSString *e3 = startServer();
-    if (e3) [self say:[@"本地服务启动失败: " stringByAppendingString:e3]];
-    setKeepAlive(YES);
 }
-
-// ---- 提供商 / 设置 ----
+- (void)done { [self saveFields]; [self.presentingViewController dismissViewControllerAnimated:YES completion:nil]; }
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [self saveFields]; }
 - (void)saveFields {
     NSString *pid = selectedProviderID();
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -984,7 +954,7 @@ static NSData *attachJPEG(UIImage *img) {
     NSString *cur = selectedProviderID();
     NSMutableArray *acts = [NSMutableArray array];
     NSString *curName = @"DeepSeek";
-    __weak VC *wself = self;
+    __weak SettingsHubVC *wself = self;
     for (NSDictionary *p in providerList()) {
         NSString *pid = p[@"id"];
         UIAction *a = [UIAction actionWithTitle:p[@"name"] image:nil identifier:nil handler:^(UIAction *act) { [wself switchProvider:pid]; }];
@@ -1023,13 +993,13 @@ static NSData *attachJPEG(UIImage *img) {
         [NSUserDefaults.standardUserDefaults setObject:pid forKey:@"provider"];
         [self loadFields];
         [self buildProviderMenu];
-        [self say:[NSString stringWithFormat:@"已添加模型“%@”,请填写它的 API Key", name]];
+        [self info:[NSString stringWithFormat:@"已添加模型“%@”,请填写它的 API Key", name]];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 - (void)onDeleteProvider {
     NSMutableArray *list = [providerList() mutableCopy];
-    if (list.count <= 1) { [self say:@"至少要保留一个模型"]; return; }
+    if (list.count <= 1) { [self info:@"至少要保留一个模型"]; return; }
     NSString *pid = selectedProviderID(), *name = pid;
     for (NSDictionary *p in list) if ([p[@"id"] isEqualToString:pid]) name = p[@"name"];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"删除模型"
@@ -1044,7 +1014,7 @@ static NSData *attachJPEG(UIImage *img) {
         [d setObject:rest.firstObject[@"id"] forKey:@"provider"];
         [self loadFields];
         [self buildProviderMenu];
-        [self say:[NSString stringWithFormat:@"已删除模型“%@”", name]];
+        [self info:[NSString stringWithFormat:@"已删除模型“%@”", name]];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -1054,17 +1024,220 @@ static NSData *attachJPEG(UIImage *img) {
     [self loadFields];
     [self buildProviderMenu];
 }
+- (void)onAutoCast:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"auto_cast"]; }
+- (void)onTTS:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"tts_on"]; if (!sw.on) [[PATTS shared] stop]; }
+- (void)onGLMAdaptive:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"glm_adaptive_effort"]; }
+- (void)onAttachFirstOnly:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"attach_first_only"]; }
+- (void)onMemory {
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[MemoryVC new]];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+- (void)onSafety {
+    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:[SafetyVC new]] animated:YES completion:nil];
+}
+- (void)onExp {
+    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:[ExpVC new]] animated:YES completion:nil];
+}
+- (void)onLastResult {
+    if (!gLastResultText.length) { [self info:@"还没有任务结果"]; return; }
+    ResultVC *r = [ResultVC new];
+    r.text = gLastResultText;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:r];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+- (void)onKeep { [self info:setKeepAlive(gPlayer == nil)]; }
+- (void)onDiag { [self info:diagReport()]; }
+- (void)onAdvanced {
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[AdvancedVC new]];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+@end
 
-// ---- 日志 / 结果 ----
-- (void)say:(NSString *)m {
+@implementation VC
+- (UIButton *)btn:(NSString *)title action:(SEL)a {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.title = @"PhoneAgent";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(onSettings)];
+    __weak VC *wself = self;
+
+    // ---- 聊天记录:执行步骤、提示都以气泡形式滚动显示 ----
+    self.chatStack = [UIStackView new];
+    self.chatStack.axis = UILayoutConstraintAxisVertical;
+    self.chatStack.spacing = 10;
+    self.chatStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.chatScroll = [UIScrollView new];
+    self.chatScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    self.chatScroll.alwaysBounceVertical = YES;
+    [self.chatScroll addSubview:self.chatStack];
+    [self.view addSubview:self.chatScroll];
+
+    // ---- 底部输入条:加号(图片/文件)、任务输入、语音、发送、停止 ----
+    self.taskTV = [UITextView new];
+    self.taskTV.font = [UIFont systemFontOfSize:16];
+    self.taskTV.backgroundColor = UIColor.clearColor;
+    self.taskTV.delegate = self;
+    self.taskTV.text = @"";
+    self.taskTVHeight = [self.taskTV.heightAnchor constraintEqualToConstant:40];
+    self.taskTVHeight.active = YES;
+    self.phLabel = [UILabel new];
+    self.phLabel.text = @"输入任务,比如:打开淘宝,搜索保温杯,加入购物车";
+    self.phLabel.numberOfLines = 0; self.phLabel.font = [UIFont systemFontOfSize:15]; self.phLabel.textColor = UIColor.placeholderTextColor;
+    self.phLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.taskTV addSubview:self.phLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.phLabel.topAnchor constraintEqualToAnchor:self.taskTV.topAnchor constant:8],
+        [self.phLabel.leadingAnchor constraintEqualToAnchor:self.taskTV.leadingAnchor constant:4],
+        [self.phLabel.widthAnchor constraintEqualToAnchor:self.taskTV.widthAnchor constant:-12]]];
+
+    self.micBtn = [self btn:@"🎤" action:@selector(onMic)];
+    UIButton *attBtn = [self btn:@"＋" action:@selector(onAttach)];
+    attBtn.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightRegular];
+    attBtn.backgroundColor = UIColor.tertiarySystemFillColor;
+    attBtn.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) attBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [attBtn.widthAnchor constraintEqualToConstant:32].active = YES;
+    [attBtn.heightAnchor constraintEqualToConstant:32].active = YES;
+    UIButton *sendBtn = [self btn:@"➤" action:@selector(onStart)];
+    sendBtn.backgroundColor = UIColor.systemBlueColor;
+    [sendBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    sendBtn.layer.cornerRadius = 16;
+    if (@available(iOS 13.0, *)) sendBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [sendBtn.widthAnchor constraintEqualToConstant:32].active = YES;
+    [sendBtn.heightAnchor constraintEqualToConstant:32].active = YES;
+    UIButton *stopBtn = [self btn:@"⏹" action:@selector(onStop)];
+    [stopBtn setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
+    for (UIButton *b in @[self.micBtn, stopBtn]) [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [attBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [sendBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    self.attLabel = [UILabel new];
+    self.attLabel.numberOfLines = 0; self.attLabel.font = [UIFont systemFontOfSize:12]; self.attLabel.textColor = UIColor.secondaryLabelColor;
+    self.attLabel.hidden = YES;
+
+    UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[attBtn, self.taskTV, self.micBtn, stopBtn, sendBtn]];
+    inputRow.axis = UILayoutConstraintAxisHorizontal; inputRow.alignment = UIStackViewAlignmentCenter; inputRow.spacing = 8;
+    UIStackView *inputBarStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.attLabel, inputRow]];
+    inputBarStack.axis = UILayoutConstraintAxisVertical; inputBarStack.spacing = 6;
+    inputBarStack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIView *inputBar = [UIView new];
+    inputBar.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    inputBar.layer.cornerRadius = 20;
+    if (@available(iOS 13.0, *)) inputBar.layer.cornerCurve = kCACornerCurveContinuous;
+    inputBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [inputBar addSubview:inputBarStack];
+    [self.view addSubview:inputBar];
+    [NSLayoutConstraint activateConstraints:@[
+        [inputBarStack.topAnchor constraintEqualToAnchor:inputBar.topAnchor constant:8],
+        [inputBarStack.bottomAnchor constraintEqualToAnchor:inputBar.bottomAnchor constant:-8],
+        [inputBarStack.leadingAnchor constraintEqualToAnchor:inputBar.leadingAnchor constant:10],
+        [inputBarStack.trailingAnchor constraintEqualToAnchor:inputBar.trailingAnchor constant:-10]]];
+
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *kb = self.view.keyboardLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.chatScroll.topAnchor constraintEqualToAnchor:g.topAnchor],
+        [self.chatScroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.chatScroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.chatScroll.bottomAnchor constraintEqualToAnchor:inputBar.topAnchor constant:-8],
+        [self.chatStack.topAnchor constraintEqualToAnchor:self.chatScroll.contentLayoutGuide.topAnchor constant:12],
+        [self.chatStack.bottomAnchor constraintEqualToAnchor:self.chatScroll.contentLayoutGuide.bottomAnchor constant:-12],
+        [self.chatStack.leadingAnchor constraintEqualToAnchor:self.chatScroll.frameLayoutGuide.leadingAnchor constant:16],
+        [self.chatStack.trailingAnchor constraintEqualToAnchor:self.chatScroll.frameLayoutGuide.trailingAnchor constant:-16],
+        [inputBar.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:12],
+        [inputBar.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-12],
+        [inputBar.bottomAnchor constraintEqualToAnchor:kb.topAnchor constant:-8]]];
+
+    // 通知:日志、结果窗口
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.say" object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) { [wself say:[n.object description]]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.request" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { [wself presentPendingRequest]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.requestDone" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { [wself dismissRequestAlert]; [[PATTS shared] stop]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { [wself presentPendingRequest]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.speak" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
+        if (!([u objectForKey:@"tts_on"] && ![u boolForKey:@"tts_on"])) [[PATTS shared] speak:[n.object description]];
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.guard" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { [wself setGuardOverlay:[n.object boolValue]]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.closing" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) { [wself setClosingOverlay:[n.object boolValue]]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"pa.showResult" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) {
+        [wself showResult:[n.object description]];
+        NSUserDefaults *ud1 = NSUserDefaults.standardUserDefaults;
+        BOOL force = [n.userInfo[@"speak"] boolValue]; // 小窗模式不跳回时一定播报
+        if (force || !([ud1 objectForKey:@"tts_on"] && ![ud1 boolForKey:@"tts_on"])) [[PATTS shared] speak:gLastSpeechText];
+    }];
+
+    // 语音输入
+    self.voice = [PAVoice new];
+    self.voice.onText = ^(NSString *text) {
+        wself.taskTV.text = [(wself.voiceBase ?: @"") stringByAppendingString:text ?: @""];
+        wself.phLabel.hidden = wself.taskTV.text.length > 0;
+        [wself adjustTaskTVHeight];
+    };
+    self.voice.onState = ^(BOOL listening, NSString *msg) {
+        [wself.micBtn setTitle:listening ? @"⏹" : @"🎤" forState:UIControlStateNormal];
+        if (msg.length && !listening) [wself say:msg];
+    };
+
+    [self refreshAttachLabel];
+
+    NSString *e1 = loadHID();
+    if (e1) [self say:[@"触摸初始化失败: " stringByAppendingString:e1]];
+    NSString *e2 = loadShot();
+    if (e2) [self say:[@"截屏初始化失败: " stringByAppendingString:e2]];
+    NSString *e3 = startServer();
+    if (e3) [self say:[@"本地服务启动失败: " stringByAppendingString:e3]];
+    setKeepAlive(YES);
+    [self say:@"你好,我是 PhoneAgent。告诉我要做什么任务吧 —— 也可以点左边的「＋」附带图片/文件,或点麦克风语音输入。"];
+}
+- (void)onSettings {
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[SettingsHubVC new]];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+// ---- 聊天气泡:添加一条 + 自动滚到底部;条数过多时裁掉最早的,避免长任务无限占内存 ----
+- (void)addBubble:(NSString *)text mine:(BOOL)mine {
+    if (!text.length) return;
+    [self.chatStack addArrangedSubview:paBubble(text, mine)];
+    while (self.chatStack.arrangedSubviews.count > 300) {
+        UIView *old = self.chatStack.arrangedSubviews.firstObject;
+        [self.chatStack removeArrangedSubview:old];
+        [old removeFromSuperview];
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSString *t = [NSString stringWithFormat:@"%@\n%@", m, self.log.text ?: @""];
-        if (t.length > 6000) t = [t substringToIndex:6000];
-        self.log.text = t;
+        [self.view layoutIfNeeded];
+        CGFloat maxY = MAX(0, self.chatScroll.contentSize.height - self.chatScroll.bounds.size.height);
+        [self.chatScroll setContentOffset:CGPointMake(0, maxY) animated:YES];
     });
 }
-// 任务结束、自动关闭录屏的几秒里盖一层遮罩,吞掉点击
-// ---- 暂停 / 确认 请求的弹窗(App 在前台时);App 在后台时靠通知,用户点开通知或回到 App 时再弹 ----
+// 任务输入框随文字行数变高(最低 36,最高 100,超出内部滚动)
+- (void)adjustTaskTVHeight {
+    CGFloat w = self.taskTV.bounds.size.width > 0 ? self.taskTV.bounds.size.width : 240;
+    CGSize sz = [self.taskTV sizeThatFits:CGSizeMake(w, CGFLOAT_MAX)];
+    self.taskTVHeight.constant = MIN(100, MAX(36, sz.height));
+    [self.view layoutIfNeeded];
+}
+// ---- 日志 / 结果:现在以聊天气泡形式展示 ----
+- (void)say:(NSString *)m {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self addBubble:m mine:NO];
+    });
+}
 - (void)presentPendingRequest {
     if (gReqState != PAReqWaiting || self.reqAlert) return;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
@@ -1089,14 +1262,6 @@ static NSData *attachJPEG(UIImage *img) {
 - (void)dismissRequestAlert {
     if (self.reqAlert) { [self.reqAlert dismissViewControllerAnimated:YES completion:nil]; self.reqAlert = nil; }
 }
-- (void)onSafety {
-    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:[SafetyVC new]] animated:YES completion:nil];
-}
-- (void)onExp {
-    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:[ExpVC new]] animated:YES completion:nil];
-}
-
-// 自动开启录屏的盲点期间:透明的吞点击层(盖在 PhoneAgent 自己的界面上,系统面板在它上面)
 - (void)setGuardOverlay:(BOOL)on {
     if (!on) { [self.guardView removeFromSuperview]; self.guardView = nil; return; }
     if (self.guardView) return;
@@ -1136,19 +1301,8 @@ static NSData *attachJPEG(UIImage *img) {
     if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:present];
     else present();
 }
-- (void)onLastResult {
-    if (!gLastResultText.length) { [self say:@"还没有任务结果"]; return; }
-    [self showResult:gLastResultText];
-}
-- (void)onMemory {
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[MemoryVC new]];
-    [self presentViewController:nav animated:YES completion:nil];
-}
-
-// ---- 开始 / 停止 ----
 - (void)onStart {
     [self.view endEditing:YES];
-    [self saveFields];
     if (self.voice.listening) [self.voice stop];
     [[PATTS shared] stop];
     if (gAgentRunning) { [self say:@"已有任务在运行"]; return; }
@@ -1156,42 +1310,19 @@ static NSData *attachJPEG(UIImage *img) {
     loadLLMConfig(&key, &base, &model);
     NSString *task = [self.taskTV.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!task.length) { [self say:@"请先输入任务(可以用麦克风说)"]; return; }
-    if (!key.length) { [self say:@"请先填写当前所选模型的 API Key"]; return; }
-    if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填"]; return; }
+    if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
+    if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
     NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
+    [self addBubble:task mine:YES];
+    self.taskTV.text = @""; self.phLabel.hidden = NO;
+    [self adjustTaskTVHeight];
     gTaskDisplay = task;
     gRunImages = [gAttachImages copy];
     if (!gPlayer) setKeepAlive(YES);
     if (!broadcastAlive() && !winEnabled()) [self say:@"提醒:屏幕广播还没开,没有广播会截屏失败"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ agentRun(full, base, key, model); });
 }
-- (void)onTTS:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"tts_on"]; if (!sw.on) [[PATTS shared] stop]; }
-- (void)onAutoCast:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"auto_cast"]; }
-- (void)onGLMAdaptive:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"glm_adaptive_effort"]; }
-- (void)onAttachFirstOnly:(UISwitch *)sw { [NSUserDefaults.standardUserDefaults setBool:sw.on forKey:@"attach_first_only"]; }
-// 一行“文字 + 开关”,开关状态存在 NSUserDefaults 的 key 里(没存过时默认开)
-- (UIStackView *)switchRow:(NSString *)title key:(NSString *)key action:(SEL)action {
-    UILabel *l = [UILabel new];
-    l.text = title; l.font = [UIFont systemFontOfSize:15]; l.numberOfLines = 0;
-    [l setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UISwitch *sw = [UISwitch new];
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    sw.on = [ud objectForKey:key] ? [ud boolForKey:key] : YES;
-    [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[l, sw]];
-    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.spacing = 10;
-    return row;
-}
 - (void)onStop { gAgentRunning = NO; agentRespond(PAReqStop); [self say:@"正在停止任务……"]; }
-- (void)onKeep { [self say:setKeepAlive(gPlayer == nil)]; }
-- (void)onDiag { [self say:diagReport()]; }
-- (void)onAdvanced {
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[AdvancedVC new]];
-    [self presentViewController:nav animated:YES completion:nil];
-}
-// 11:启动时发现 2 小时内没跑完的任务:询问是否继续
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     static BOOL asked;
@@ -1224,7 +1355,7 @@ static NSData *attachJPEG(UIImage *img) {
     if (!self.voice.listening) self.voiceBase = self.taskTV.text.length ? [self.taskTV.text stringByAppendingString:@" "] : @"";
     [self.voice toggle];
 }
-- (void)textViewDidChange:(UITextView *)tv { self.phLabel.hidden = tv.text.length > 0; }
+- (void)textViewDidChange:(UITextView *)tv { self.phLabel.hidden = tv.text.length > 0; [self adjustTaskTVHeight]; }
 
 // ---- 附件(图片 / 文件) ----
 - (void)refreshAttachLabel {
