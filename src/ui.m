@@ -1808,7 +1808,6 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         for (NSDictionary *item in loaded) {
             NSString *name = item[@"name"], *ext = item[@"ext"];
             NSData *raw = [item[@"data"] isKindOfClass:NSData.class] ? item[@"data"] : nil;
-            NSString *diag = item[@"diag"];
             @try {
                 if (!raw.length) {
                     // 排查确认:这类失败几乎总是因为文件还停留在来源 App(微信、iCloud Drive 没下载等)的
