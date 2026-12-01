@@ -1521,17 +1521,31 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
     if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
     NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
-    if (gAttachImages.count) [self say:@"提示:聊天模式暂不支持图片,这次只发了文字"];
+    NSArray *sentImages = [gAttachImages copy]; // 本条消息带的图片(JPEG NSData),聊天模式现在也支持发图
     NSMutableArray *sentFileNames = [NSMutableArray array];
     for (NSUInteger i = 0; i < gAttachNames.count; i++) if (![gAttachIsImage[i] boolValue]) [sentFileNames addObject:gAttachNames[i]];
-    [self addBubble:task mine:YES images:nil fileNames:sentFileNames];
+    [self addBubble:task mine:YES images:sentImages fileNames:sentFileNames];
     self.taskTV.text = @""; self.phLabel.hidden = NO;
     [self adjustTaskTVHeight];
     [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects];
     [gAttachIsImage removeAllObjects]; [gAttachFileBlocks removeAllObjects];
     attachRebuildText();
     [self refreshAttachPreview];
-    [gChatHistory addObject:@{@"role": @"user", @"content": full}];
+    // 带图片时用多模态 content 数组(跟 agent.m 里发给视觉模型的格式一样);纯文字仍然是普通字符串,
+    // 这样不支持看图的模型(没带图片的历史轮次)也不会因为格式变化而出问题
+    id userContent;
+    if (sentImages.count) {
+        NSMutableArray *parts = [NSMutableArray array];
+        for (NSData *jpg in sentImages) {
+            NSString *b64 = [jpg base64EncodedStringWithOptions:0];
+            [parts addObject:@{@"type": @"image_url", @"image_url": @{@"url": [@"data:image/jpeg;base64," stringByAppendingString:b64]}}];
+        }
+        [parts addObject:@{@"type": @"text", @"text": full}];
+        userContent = parts;
+    } else {
+        userContent = full;
+    }
+    [gChatHistory addObject:@{@"role": @"user", @"content": userContent}];
     // 历史太长时只保留最近 40 轮,避免每次请求带的上下文无限增长
     while (gChatHistory.count > 80) [gChatHistory removeObjectAtIndex:0];
     gChatBusy = YES;
@@ -1545,7 +1559,7 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         dispatch_async(dispatch_get_main_queue(), ^{
             gChatBusy = NO;
             if (!reply.length) {
-                [self say:[NSString stringWithFormat:@"聊天请求失败:%@", err ?: @"未知错误"]];
+                [self say:[NSString stringWithFormat:@"聊天请求失败:%@(如果带了图片,请确认当前模型支持看图)", err ?: @"未知错误"]];
                 return;
             }
             [gChatHistory addObject:@{@"role": @"assistant", @"content": reply}];
