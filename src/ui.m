@@ -149,7 +149,14 @@ static BOOL chatModeOn(void) { return [NSUserDefaults.standardUserDefaults boolF
 static void chatModeSet(BOOL on) { [NSUserDefaults.standardUserDefaults setBool:on forKey:@"chat_mode"]; }
 // 聊天模式的系统提示词:明确告诉模型这是纯文字问答,不要输出任务执行相关的格式
 static NSString *chatSystemPrompt(void) {
-    return @"你是用户的聊天助手,进行自然的文字对话。直接用自然语言回答,不要输出任何 JSON、函数调用或任务执行格式。";
+    // 必须把当前真实时间喂给模型:接口本身不知道手机现在是哪天,"今天/最近/现在"这类问题
+    // 全靠模型自己猜或者被搜索结果里网页的发布日期带偏,搜到的网页日期不代表"今天"。
+    // 每次发请求都重新生成,保证时间始终是最新的。
+    NSDateFormatter *df = [NSDateFormatter new];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    df.dateFormat = @"yyyy年M月d日 EEEE HH:mm";
+    NSString *now = [df stringFromDate:NSDate.date];
+    return [NSString stringWithFormat:@"你是用户的聊天助手,进行自然的文字对话。直接用自然语言回答,不要输出任何 JSON、函数调用或任务执行格式。\n当前真实时间:%@(这是准确的系统时间,不要被联网搜索到的网页发布日期误导;回答跟日期/时间相关的问题以此为准)。", now];
 }
 
 #pragma mark - 界面
