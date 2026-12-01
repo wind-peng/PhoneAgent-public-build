@@ -1554,21 +1554,55 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     NSMutableArray *messages = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": chatSystemPrompt()}];
     [messages addObjectsFromArray:gChatHistory];
     NSArray *historySnapshot = [messages copy];
+    NSString *lm = model.lowercaseString;
+    // deepseek-v4-pro 的官方联网工具叫 web_search,但只在 Responses API(/responses)下生效,
+    // 跟 deepseek-flash/GLM 走的 Chat Completions(/chat/completions)是完全不同的两套格式,
+    // 所以 v4-pro 单独走一条路径,不能塞进下面统一的 agPostOnce 里。
+    BOOL isV4Pro = [lm isEqualToString:@"deepseek-v4-pro"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSMutableDictionary *body = [@{@"model": model, @"messages": historySnapshot, @"temperature": @0.7, @"max_tokens": @2000} mutableCopy];
-        // 聊天模式联网:DeepSeek 和智谱各有自己的联网搜索工具参数,按模型名前缀分别声明(不声明就不会联网,
-        // 这是两家官方 API 的默认行为)。两者字段格式不同,不能共用同一份 tools 数组。
-        NSString *lm = model.lowercaseString;
-        // DeepSeek 官方联网工具只支持 deepseek-flash 这一个模型名,deepseek-v4-pro 等其他档位
-        // 调用时接口会直接 400 拒绝("server-side tool calls ... unavailable for model
-        // deepseek-v4-pro"),所以这里必须精确匹配,不能像 isDeepSeekModel 那样用前缀判断。
-        if ([lm isEqualToString:@"deepseek-flash"]) {
-            body[@"tools"] = @[@{@"type": @"deepseek_web_search"}];
-        } else if ([lm hasPrefix:@"glm"]) {
-            body[@"tools"] = @[@{@"type": @"web_search", @"web_search": @{@"enable": @"True"}}];
-        }
         NSString *err = nil;
-        NSString *reply = agPostOnce(base, key, body, NO, 60, NULL, &err);
+        NSString *reply = nil;
+        if (isV4Pro) {
+            // Responses API 的系统提示词是独立的 instructions 字段,不混进 input 列表;
+            // input 列表只需要 user/assistant 轮次,把 chat-completions 风格的 content 转一下格式即可
+            // (文字原样;图片 {"type":"image_url","image_url":{"url":x}} 转成 {"type":"input_image","image_url":x})。
+            NSMutableArray *input = [NSMutableArray array];
+            for (NSDictionary *m in gChatHistory) {
+                id c = m[@"content"];
+                id newContent;
+                if ([c isKindOfClass:NSArray.class]) {
+                    NSMutableArray *parts = [NSMutableArray array];
+                    for (NSDictionary *p in (NSArray *)c) {
+                        if ([p[@"type"] isEqual:@"image_url"]) {
+                            NSString *u = p[@"image_url"][@"url"];
+                            if (u.length) [parts addObject:@{@"type": @"input_image", @"image_url": u}];
+                        } else if ([p[@"type"] isEqual:@"text"]) {
+                            [parts addObject:@{@"type": @"input_text", @"text": p[@"text"] ?: @""}];
+                        }
+                    }
+                    newContent = parts;
+                } else {
+                    newContent = c ?: @"";
+                }
+                [input addObject:@{@"role": m[@"role"] ?: @"user", @"content": newContent}];
+            }
+            NSDictionary *body = @{@"model": model, @"instructions": chatSystemPrompt(), @"input": input,
+                                    @"temperature": @0.7, @"max_output_tokens": @2000,
+                                    @"tools": @[@{@"type": @"web_search"}]};
+            reply = agPostResponsesOnce(base, key, body, 60, &err);
+        } else {
+            NSMutableDictionary *body = [@{@"model": model, @"messages": historySnapshot, @"temperature": @0.7, @"max_tokens": @2000} mutableCopy];
+            // 聊天模式联网:DeepSeek 和智谱各有自己的联网搜索工具参数,按模型名分别声明(不声明就不会联网,
+            // 这是两家官方 API 的默认行为)。两者字段格式不同,不能共用同一份 tools 数组。
+            // DeepSeek 官方这个联网工具只支持 deepseek-flash 这一个模型名,其他档位(包括 v4-pro,
+            // 它走的是上面 isV4Pro 分支)调用时接口会直接 400 拒绝,所以这里必须精确匹配,不能用前缀判断。
+            if ([lm isEqualToString:@"deepseek-flash"]) {
+                body[@"tools"] = @[@{@"type": @"deepseek_web_search"}];
+            } else if ([lm hasPrefix:@"glm"]) {
+                body[@"tools"] = @[@{@"type": @"web_search", @"web_search": @{@"enable": @"True"}}];
+            }
+            reply = agPostOnce(base, key, body, NO, 60, NULL, &err);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             gChatBusy = NO;
             if (!reply.length) {
