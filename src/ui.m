@@ -1559,7 +1559,10 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         // 聊天模式联网:DeepSeek 和智谱各有自己的联网搜索工具参数,按模型名前缀分别声明(不声明就不会联网,
         // 这是两家官方 API 的默认行为)。两者字段格式不同,不能共用同一份 tools 数组。
         NSString *lm = model.lowercaseString;
-        if ([lm hasPrefix:@"deepseek"]) {
+        // DeepSeek 官方联网工具只支持 deepseek-flash 这一个模型名,deepseek-v4-pro 等其他档位
+        // 调用时接口会直接 400 拒绝("server-side tool calls ... unavailable for model
+        // deepseek-v4-pro"),所以这里必须精确匹配,不能像 isDeepSeekModel 那样用前缀判断。
+        if ([lm isEqualToString:@"deepseek-flash"]) {
             body[@"tools"] = @[@{@"type": @"deepseek_web_search"}];
         } else if ([lm hasPrefix:@"glm"]) {
             body[@"tools"] = @[@{@"type": @"web_search", @"web_search": @{@"enable": @"True"}}];
