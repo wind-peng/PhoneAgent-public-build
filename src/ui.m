@@ -460,6 +460,36 @@ static NSData *attachJPEG(UIImage *img) {
     return UIImageJPEGRepresentation(out, 0.85);
 }
 
+// ---- 附件预览(聊天式):gAttachNames/gAttachImages/gAttachText 的结构不动(其他文件也用),
+// 这里只在 ui.m 内部加两个纯 UI 层的辅助数组,记录每条附件是图片还是文件、文件的原始文本块,
+// 方便做缩略图/文件卡片展示和单条删除,不影响 agent.m/llm.m 等其他文件。----
+static NSMutableArray *gAttachIsImage;    // 与 gAttachNames 一一对应,@YES=图片 @NO=文件
+static NSMutableArray *gAttachFileBlocks; // 只存文件(非图片)的完整文本块,顺序和"文件"子集对应
+// 把 gAttachFileBlocks 重新拼成 gAttachText(最终发给模型的附件文字),单条删除后要调用一次
+static void attachRebuildText(void) {
+    NSMutableString *s = [NSMutableString string];
+    for (NSString *b in gAttachFileBlocks) [s appendString:b];
+    if (s.length > 80000) [s deleteCharactersInRange:NSMakeRange(80000, s.length - 80000)];
+    [gAttachText setString:s];
+}
+// 删除第 idx 条附件(图片或文件),同步清理三个数组
+static void attachRemoveAt(NSUInteger idx) {
+    if (idx >= gAttachIsImage.count) return;
+    BOOL isImg = [gAttachIsImage[idx] boolValue];
+    if (isImg) {
+        NSUInteger imgIdx = 0;
+        for (NSUInteger i = 0; i < idx; i++) if ([gAttachIsImage[i] boolValue]) imgIdx++;
+        if (imgIdx < gAttachImages.count) [gAttachImages removeObjectAtIndex:imgIdx];
+    } else {
+        NSUInteger fileIdx = 0;
+        for (NSUInteger i = 0; i < idx; i++) if (![gAttachIsImage[i] boolValue]) fileIdx++;
+        if (fileIdx < gAttachFileBlocks.count) [gAttachFileBlocks removeObjectAtIndex:fileIdx];
+        attachRebuildText();
+    }
+    [gAttachNames removeObjectAtIndex:idx];
+    [gAttachIsImage removeObjectAtIndex:idx];
+}
+
 #pragma mark - v0.9.6 高级设置 / 触摸校准
 
 @interface PATouchView : UIView
@@ -811,7 +841,9 @@ static NSData *attachJPEG(UIImage *img) {
 @interface VC : UIViewController <UITextViewDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) UIButton *micBtn, *stopBtn;
 @property (nonatomic, strong) UITextView *taskTV;
-@property (nonatomic, strong) UILabel *phLabel, *attLabel;
+@property (nonatomic, strong) UILabel *phLabel;
+@property (nonatomic, strong) UIScrollView *attPreviewScroll;
+@property (nonatomic, strong) UIStackView *attPreviewStack;
 @property (nonatomic, strong) UIScrollView *chatScroll;
 @property (nonatomic, strong) UIStackView *chatStack;
 @property (nonatomic, strong) NSLayoutConstraint *taskTVHeight;
@@ -1165,13 +1197,26 @@ static NSData *attachJPEG(UIImage *img) {
     self.stopBtn.hidden = YES; // 只在任务运行时显示,平时让麦克风按钮有足够空间
     for (UIButton *b in @[self.micBtn, attBtn, sendBtn, self.stopBtn]) [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
-    self.attLabel = [UILabel new];
-    self.attLabel.numberOfLines = 0; self.attLabel.font = [UIFont systemFontOfSize:12]; self.attLabel.textColor = UIColor.secondaryLabelColor;
-    self.attLabel.hidden = YES;
+    // 附件预览条:横向滚动,图片显示缩略图,文件显示小卡片,每项右上角有×可单独删除(像聊天 App)
+    self.attPreviewStack = [UIStackView new];
+    self.attPreviewStack.axis = UILayoutConstraintAxisHorizontal;
+    self.attPreviewStack.spacing = 8;
+    self.attPreviewStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.attPreviewScroll = [UIScrollView new];
+    self.attPreviewScroll.showsHorizontalScrollIndicator = NO;
+    self.attPreviewScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.attPreviewScroll addSubview:self.attPreviewStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.attPreviewStack.topAnchor constraintEqualToAnchor:self.attPreviewScroll.contentLayoutGuide.topAnchor],
+        [self.attPreviewStack.bottomAnchor constraintEqualToAnchor:self.attPreviewScroll.contentLayoutGuide.bottomAnchor],
+        [self.attPreviewStack.leadingAnchor constraintEqualToAnchor:self.attPreviewScroll.frameLayoutGuide.leadingAnchor],
+        [self.attPreviewStack.trailingAnchor constraintEqualToAnchor:self.attPreviewScroll.frameLayoutGuide.trailingAnchor],
+        [self.attPreviewScroll.heightAnchor constraintEqualToConstant:60]]];
+    self.attPreviewScroll.hidden = YES;
 
     UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[attBtn, self.taskTV, self.micBtn, self.stopBtn, sendBtn]];
     inputRow.axis = UILayoutConstraintAxisHorizontal; inputRow.alignment = UIStackViewAlignmentCenter; inputRow.spacing = 8;
-    UIStackView *inputBarStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.attLabel, inputRow]];
+    UIStackView *inputBarStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.attPreviewScroll, inputRow]];
     inputBarStack.axis = UILayoutConstraintAxisVertical; inputBarStack.spacing = 6;
     inputBarStack.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -1243,7 +1288,7 @@ static NSData *attachJPEG(UIImage *img) {
         if (msg.length && !listening) [wself say:msg];
     };
 
-    [self refreshAttachLabel];
+    [self refreshAttachPreview];
 
     NSString *e1 = loadHID();
     if (e1) [self say:[@"触摸初始化失败: " stringByAppendingString:e1]];
@@ -1360,12 +1405,17 @@ static NSData *attachJPEG(UIImage *img) {
     if (!task.length) { [self say:@"请先输入任务(可以用麦克风说)"]; return; }
     if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
     if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
-    NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
+NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
     [self addBubble:task mine:YES];
     self.taskTV.text = @""; self.phLabel.hidden = NO;
     [self adjustTaskTVHeight];
     gTaskDisplay = task;
     gRunImages = [gAttachImages copy];
+    // 像聊天 App 一样:附件跟这条消息一起发出去后就清空预览,不用每次手动清除
+    [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects];
+    [gAttachIsImage removeAllObjects]; [gAttachFileBlocks removeAllObjects];
+    attachRebuildText();
+    [self refreshAttachPreview];
     if (!gPlayer) setKeepAlive(YES);
     if (!broadcastAlive() && !winEnabled()) [self say:@"提醒:屏幕广播还没开,没有广播会截屏失败"];
     self.stopBtn.hidden = NO;
@@ -1406,16 +1456,96 @@ static NSData *attachJPEG(UIImage *img) {
 }
 - (void)textViewDidChange:(UITextView *)tv { self.phLabel.hidden = tv.text.length > 0; [self adjustTaskTVHeight]; }
 
-// ---- 附件(图片 / 文件) ----
-- (void)refreshAttachLabel {
-    NSUInteger ni = gAttachImages.count;
-    BOOL hasText = gAttachText.length > 0;
-    if (!ni && !hasText) { self.attLabel.hidden = YES; return; }
-    self.attLabel.hidden = NO;
-    self.attLabel.text = [NSString stringWithFormat:@"已附带:%@%@%@(随任务一起发给模型;点“图片/文件”可清除)",
-                          ni ? [NSString stringWithFormat:@"%lu 张图片", (unsigned long)ni] : @"",
-                          (ni && hasText) ? @"、" : @"",
-                          hasText ? [NSString stringWithFormat:@"文件文字 %lu 字", (unsigned long)gAttachText.length] : @""];
+// ---- 附件(图片 / 文件):预览条用缩略图/文件卡片展示,每项可单独删除 ----
+- (UIView *)attThumbCellForIndex:(NSUInteger)idx image:(NSData *)jpg {
+    UIView *cell = [UIView new];
+    cell.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.widthAnchor constraintEqualToConstant:52].active = YES;
+    [cell.heightAnchor constraintEqualToConstant:52].active = YES;
+    UIImageView *iv = [UIImageView new];
+    iv.image = [UIImage imageWithData:jpg];
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = 10;
+    if (@available(iOS 13.0, *)) iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell addSubview:iv];
+    [NSLayoutConstraint activateConstraints:@[
+        [iv.topAnchor constraintEqualToAnchor:cell.topAnchor], [iv.bottomAnchor constraintEqualToAnchor:cell.bottomAnchor],
+        [iv.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor], [iv.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor]]];
+    [self attAddRemoveButtonTo:cell index:idx];
+    return cell;
+}
+- (UIView *)attFileCellForIndex:(NSUInteger)idx name:(NSString *)name {
+    UIView *cell = [UIView new];
+    cell.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.widthAnchor constraintEqualToConstant:92].active = YES;
+    [cell.heightAnchor constraintEqualToConstant:52].active = YES;
+    UIView *card = [UIView new];
+    card.backgroundColor = UIColor.tertiarySystemFillColor;
+    card.layer.cornerRadius = 10;
+    if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageView *icon = [UIImageView new];
+    icon.image = [UIImage systemImageNamed:@"doc.fill"];
+    icon.tintColor = UIColor.secondaryLabelColor;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *l = [UILabel new];
+    l.text = name; l.font = [UIFont systemFontOfSize:10]; l.textColor = UIColor.secondaryLabelColor;
+    l.textAlignment = NSTextAlignmentCenter; l.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:icon]; [card addSubview:l];
+    [cell addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.topAnchor constraintEqualToAnchor:cell.topAnchor], [card.bottomAnchor constraintEqualToAnchor:cell.bottomAnchor],
+        [card.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor], [card.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor],
+        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:6],
+        [icon.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [icon.widthAnchor constraintEqualToConstant:16], [icon.heightAnchor constraintEqualToConstant:16],
+        [l.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:2],
+        [l.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:4],
+        [l.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-4],
+        [l.bottomAnchor constraintLessThanOrEqualToAnchor:card.bottomAnchor constant:-2]]];
+    [self attAddRemoveButtonTo:cell index:idx];
+    return cell;
+}
+// 每个预览格子右上角叠一个小×按钮,点了删除对应那一条附件
+- (void)attAddRemoveButtonTo:(UIView *)cell index:(NSUInteger)idx {
+    UIButton *x = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold];
+    [x setImage:[UIImage systemImageNamed:@"xmark.circle.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+    x.tintColor = UIColor.secondaryLabelColor;
+    x.backgroundColor = UIColor.systemBackgroundColor;
+    x.layer.cornerRadius = 8;
+    x.tag = (NSInteger)idx;
+    x.translatesAutoresizingMaskIntoConstraints = NO;
+    [x addTarget:self action:@selector(onRemoveAttach:) forControlEvents:UIControlEventTouchUpInside];
+    [cell addSubview:x];
+    [NSLayoutConstraint activateConstraints:@[
+        [x.topAnchor constraintEqualToAnchor:cell.topAnchor constant:-6],
+        [x.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:6],
+        [x.widthAnchor constraintEqualToConstant:16], [x.heightAnchor constraintEqualToConstant:16]]];
+}
+- (void)onRemoveAttach:(UIButton *)sender {
+    attachRemoveAt((NSUInteger)sender.tag);
+    [self refreshAttachPreview];
+}
+// 重新画整条预览条(图片缩略图 + 文件卡片),没有附件时整条隐藏
+- (void)refreshAttachPreview {
+    for (UIView *v in self.attPreviewStack.arrangedSubviews) { [self.attPreviewStack removeArrangedSubview:v]; [v removeFromSuperview]; }
+    NSUInteger n = gAttachNames.count;
+    self.attPreviewScroll.hidden = (n == 0);
+    if (!n) return;
+    NSUInteger imgIdx = 0;
+    for (NSUInteger i = 0; i < n; i++) {
+        BOOL isImg = [gAttachIsImage[i] boolValue];
+        if (isImg) {
+            if (imgIdx < gAttachImages.count) [self.attPreviewStack addArrangedSubview:[self attThumbCellForIndex:i image:gAttachImages[imgIdx]]];
+            imgIdx++;
+        } else {
+            [self.attPreviewStack addArrangedSubview:[self attFileCellForIndex:i name:gAttachNames[i]]];
+        }
+    }
 }
 - (void)onAttach {
     [self.view endEditing:YES];
@@ -1434,10 +1564,12 @@ static NSData *attachJPEG(UIImage *img) {
         dp.allowsMultipleSelection = YES;
         [self presentViewController:dp animated:YES completion:nil];
     }]];
-    if (gAttachImages.count || gAttachText.length) {
+    if (gAttachNames.count) {
         [ac addAction:[UIAlertAction actionWithTitle:@"清除所有附件" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects]; [gAttachText setString:@""];
-            [self refreshAttachLabel];
+            [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects];
+            [gAttachIsImage removeAllObjects]; [gAttachFileBlocks removeAllObjects];
+            attachRebuildText();
+            [self refreshAttachPreview];
         }]];
     }
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -1456,7 +1588,8 @@ static NSData *attachJPEG(UIImage *img) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [gAttachImages addObject:jpg];
                 [gAttachNames addObject:@"相册图片"];
-                [self refreshAttachLabel];
+                [gAttachIsImage addObject:@YES];
+                [self refreshAttachPreview];
             });
         }];
     }
@@ -1468,7 +1601,7 @@ static NSData *attachJPEG(UIImage *img) {
         if ([imgExt containsObject:ext]) {
             UIImage *im = [UIImage imageWithContentsOfFile:url.path];
             NSData *jpg = im ? attachJPEG(im) : nil;
-            if (jpg.length) { [gAttachImages addObject:jpg]; [gAttachNames addObject:name]; }
+            if (jpg.length) { [gAttachImages addObject:jpg]; [gAttachNames addObject:name]; [gAttachIsImage addObject:@YES]; }
             else [self say:[NSString stringWithFormat:@"无法读取图片:%@", name]];
             continue;
         }
@@ -1486,14 +1619,14 @@ static NSData *attachJPEG(UIImage *img) {
             if (!text) { [self say:[NSString stringWithFormat:@"暂不支持这种文件(docx、xlsx 等请先转成 txt 或 pdf):%@", name]]; continue; }
         }
         if (text.length > 30000) text = [[text substringToIndex:30000] stringByAppendingString:@"\n……(内容过长,已截断)"];
-        [gAttachText appendFormat:@"--- 文件:%@ ---\n%@\n\n", name, text];
+        [gAttachFileBlocks addObject:[NSString stringWithFormat:@"--- 文件:%@ ---\n%@\n\n", name, text]];
         [gAttachNames addObject:name];
+        [gAttachIsImage addObject:@NO];
     }
-    if (gAttachText.length > 80000) [gAttachText setString:[gAttachText substringToIndex:80000]];
-    [self refreshAttachLabel];
+    attachRebuildText();
+    [self refreshAttachPreview];
 }
 @end
-
 @interface AD : UIResponder <UIApplicationDelegate, UNUserNotificationCenterDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -1586,6 +1719,8 @@ static NSData *attachJPEG(UIImage *img) {
     gAttachImages = [NSMutableArray array];
     gAttachNames = [NSMutableArray array];
     gAttachText = [NSMutableString string];
+    gAttachIsImage = [NSMutableArray array];
+    gAttachFileBlocks = [NSMutableArray array];
     gExpSteps = [NSMutableArray array];
     {   // 通知:注册带按钮的类别并请求权限
         UNUserNotificationCenter *nc = UNUserNotificationCenter.currentNotificationCenter;
