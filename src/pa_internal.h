@@ -207,3 +207,5 @@ BOOL ocrAccurateOn(void);
 // v0.9.18 OCR 自检
 NSString *ocrSelfTest(void (^progress)(NSString *soFar));
 NSString *ocrClearCache(void);
+// v1.0:从 .docx 提取正文文字(自己解 zip + 解 Word XML,不需要第三方库)
+NSString *docxExtractText(NSData *docxData, NSString **err);
