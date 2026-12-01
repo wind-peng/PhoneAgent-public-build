@@ -1,6 +1,38 @@
 // PhoneAgent:界面
 #import "pa_internal.h"
 
+#pragma mark - v1.0 卡片风格(跟随系统深浅色,系统色自动适配,无需额外判断)
+#define PA_CARD_RADIUS 14.0
+#define PA_CARD_PAD 14.0
+#define PA_SECTION_SPACING 18.0
+
+// 把一组控件包进一张圆角卡片(背景用 secondarySystemGroupedBackground,深浅色自动跟随系统)
+static UIView *paCard(NSArray<UIView *> *views, CGFloat innerSpacing) {
+    UIStackView *inner = [[UIStackView alloc] initWithArrangedSubviews:views];
+    inner.axis = UILayoutConstraintAxisVertical;
+    inner.spacing = innerSpacing;
+    inner.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *card = [UIView new];
+    card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    card.layer.cornerRadius = PA_CARD_RADIUS;
+    if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:inner];
+    [NSLayoutConstraint activateConstraints:@[
+        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:PA_CARD_PAD],
+        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-PA_CARD_PAD],
+        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:PA_CARD_PAD],
+        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-PA_CARD_PAD]]];
+    return card;
+}
+// 卡片组标题(小字、次要色,放在卡片上方)
+static UILabel *paSectionLabel(NSString *text) {
+    UILabel *l = [UILabel new];
+    l.text = text; l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    l.textColor = UIColor.secondaryLabelColor; l.numberOfLines = 0;
+    return l;
+}
+
 #pragma mark - 界面
 
 // ---- 语音朗读(系统自带的语音合成,中文) ----
@@ -171,7 +203,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"记忆";
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UILabel *hint = [UILabel new];
     hint.numberOfLines = 0; hint.font = [UIFont systemFontOfSize:13]; hint.textColor = UIColor.secondaryLabelColor;
     hint.text = @"每行一条,可以手动增删改。执行任务时会作为偏好提供给模型,例如:“买东西优先选京东”“我的收货地址默认用公司”“回答请简短”。请不要写密码、银行卡号等敏感信息。";
@@ -186,7 +218,7 @@
     self.tv.font = [UIFont systemFontOfSize:16];
     self.tv.layer.borderWidth = 1; self.tv.layer.borderColor = UIColor.separatorColor.CGColor; self.tv.layer.cornerRadius = 8;
     self.tv.text = memoryText();
-    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[hint, row, self.tv]];
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[hint, paCard(@[row], 0), self.tv]];
     st.axis = UILayoutConstraintAxisVertical; st.spacing = 12;
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:st];
@@ -233,7 +265,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"安全设置";
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UILabel *swl = [self lab:@"敏感操作前先问我" small:NO];
     self.sw = [UISwitch new]; self.sw.on = confirmEnabled();
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[swl, self.sw]];
@@ -249,8 +281,8 @@
     [tb setTitle:@"测试提醒(点后 5 秒内切到别的 App 看看)" forState:UIControlStateNormal];
     [tb addTarget:self action:@selector(onTest) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[row, h1,
-        [self lab:@"敏感词(每行一个;要点击的按钮名或它附近的文字含有这些词,就先确认)" small:NO], self.wordsTV,
-        [self lab:@"禁止进入的 App(每行一个)" small:NO], h2, self.appsTV, rb, tb]];
+        paCard(@[[self lab:@"敏感词(每行一个;要点击的按钮名或它附近的文字含有这些词,就先确认)" small:NO], self.wordsTV], 8),
+        paCard(@[[self lab:@"禁止进入的 App(每行一个)" small:NO], h2, self.appsTV], 8), rb, tb]];
     st.axis = UILayoutConstraintAxisVertical; st.spacing = 12;
     st.translatesAutoresizingMaskIntoConstraints = NO;
     UIScrollView *sv = [UIScrollView new];
@@ -570,7 +602,7 @@ static NSData *attachJPEG(UIImage *img) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"高级设置(v%@)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @""]; // v0.9.49:版本号统一读 Info.plist
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(done)];
     self.popupTV = [UITextView new];
     self.popupTV.font = [UIFont systemFontOfSize:15];
@@ -812,7 +844,6 @@ static NSData *attachJPEG(UIImage *img) {
     UIButton *expBtn = [self btn:@"经验库" action:@selector(onExp)];
     UIButton *keepBtn = [self btn:@"后台保活 开/关" action:@selector(onKeep)];
     UIButton *diagBtn = [self btn:@"诊断" action:@selector(onDiag)];
-    UIButton *advBtn = [self btn:@"高级设置" action:@selector(onAdvanced)];
 
     // 屏幕广播(截屏必需)
     UILabel *bl = [UILabel new];
@@ -854,13 +885,19 @@ static NSData *attachJPEG(UIImage *img) {
     self.log.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
 
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[
-        provRow, self.keyF, self.baseF, self.modelF,
-        self.taskTV, [self row:@[self.micBtn, attBtn]], self.attLabel,
-        [self row:@[startBtn, stopBtn]], [self row:@[memBtn, safeBtn]], [self row:@[expBtn, resBtn]],
-        acrow, ttsrow, glmrow, attrow, brow, [self row:@[keepBtn, diagBtn]], [self row:@[advBtn]], tokenL, self.log]];
+        paSectionLabel(@"模型与接口"), paCard(@[provRow, self.keyF, self.baseF, self.modelF], 10),
+        paSectionLabel(@"任务"), paCard(@[self.taskTV, [self row:@[self.micBtn, attBtn]], self.attLabel], 10),
+        paCard(@[[self row:@[startBtn, stopBtn]]], 0),
+        paSectionLabel(@"快捷功能"), paCard(@[[self row:@[memBtn, safeBtn]], [self row:@[expBtn, resBtn]]], 10),
+        paSectionLabel(@"播报与投屏"), paCard(@[acrow, ttsrow, glmrow, attrow, brow], 12),
+        paSectionLabel(@"运行状态"), paCard(@[[self row:@[keepBtn, diagBtn]], tokenL, self.log], 10)]];
     st.axis = UILayoutConstraintAxisVertical;
-    st.spacing = 10;
+    st.spacing = PA_SECTION_SPACING;
     st.translatesAutoresizingMaskIntoConstraints = NO;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.title = @"PhoneAgent";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(onAdvanced)];
     UIScrollView *sv = [UIScrollView new];
     sv.translatesAutoresizingMaskIntoConstraints = NO;
     sv.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
@@ -873,9 +910,9 @@ static NSData *attachJPEG(UIImage *img) {
         [sv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [sv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [st.topAnchor constraintEqualToAnchor:sv.contentLayoutGuide.topAnchor constant:16],
-        [st.bottomAnchor constraintEqualToAnchor:sv.contentLayoutGuide.bottomAnchor constant:-16],
-        [st.leadingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.leadingAnchor constant:20],
-        [st.trailingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.trailingAnchor constant:-20]]];
+        [st.bottomAnchor constraintEqualToAnchor:sv.contentLayoutGuide.bottomAnchor constant:-24],
+        [st.leadingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.leadingAnchor constant:16],
+        [st.trailingAnchor constraintEqualToAnchor:sv.frameLayoutGuide.trailingAnchor constant:-16]]];
 
     // 通知:日志、结果窗口
     [NSNotificationCenter.defaultCenter addObserverForName:@"pa.say" object:nil queue:nil
@@ -1408,7 +1445,9 @@ static NSData *attachJPEG(UIImage *img) {
         [NSUserDefaults.standardUserDefaults setObject:gToken forKey:@"token"];
     }
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.window.rootViewController = [VC new];
+    UINavigationController *rootNav = [[UINavigationController alloc] initWithRootViewController:[VC new]];
+    rootNav.navigationBar.prefersLargeTitles = YES;
+    self.window.rootViewController = rootNav;
     [self.window makeKeyAndVisible];
     return YES;
 }
