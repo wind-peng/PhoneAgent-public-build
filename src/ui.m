@@ -50,37 +50,95 @@ static UILabel *paSectionLabel(NSString *text) {
 }
 @end
 
-static UIView *paBubble(NSString *text, BOOL mine) {
-    UILabel *l = [UILabel new];
-    l.text = text; l.numberOfLines = 0; l.font = [UIFont systemFontOfSize:15];
-    l.textColor = mine ? UIColor.whiteColor : UIColor.labelColor;
-    l.translatesAutoresizingMaskIntoConstraints = NO;
+// images:本条消息附带的图片(JPEG NSData 数组);fileNames:附带的文件名数组;都可传 nil。
+// 气泡里先显示图片缩略图网格,再显示文件小卡片,文字放最后
+static UIView *paBubble3(NSString *text, BOOL mine, NSArray<NSData *> *images, NSArray<NSString *> *fileNames) {
     UIView *bubble = [UIView new];
     bubble.backgroundColor = mine ? UIColor.systemBlueColor : UIColor.secondarySystemGroupedBackgroundColor;
     bubble.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) bubble.layer.cornerCurve = kCACornerCurveContinuous;
     bubble.translatesAutoresizingMaskIntoConstraints = NO;
     bubble.userInteractionEnabled = YES;
-    [bubble addSubview:l];
     [bubble.widthAnchor constraintLessThanOrEqualToConstant:280].active = YES;
+
+    NSMutableArray *inner = [NSMutableArray array];
+    if (images.count) {
+        UIStackView *imgRow = [UIStackView new];
+        imgRow.axis = UILayoutConstraintAxisHorizontal; imgRow.spacing = 6;
+        for (NSData *jpg in images) {
+            UIImageView *iv = [UIImageView new];
+            iv.image = [UIImage imageWithData:jpg];
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.clipsToBounds = YES;
+            iv.layer.cornerRadius = 10;
+            if (@available(iOS 13.0, *)) iv.layer.cornerCurve = kCACornerCurveContinuous;
+            iv.translatesAutoresizingMaskIntoConstraints = NO;
+            [iv.widthAnchor constraintEqualToConstant:72].active = YES;
+            [iv.heightAnchor constraintEqualToConstant:72].active = YES;
+            [imgRow addArrangedSubview:iv];
+        }
+        [inner addObject:imgRow];
+    }
+    if (fileNames.count) {
+        for (NSString *name in fileNames) {
+            UIView *card = [UIView new];
+            card.backgroundColor = [(mine ? UIColor.whiteColor : UIColor.labelColor) colorWithAlphaComponent:0.14];
+            card.layer.cornerRadius = 8;
+            if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
+            UIImageView *icon = [UIImageView new];
+            icon.image = [UIImage systemImageNamed:@"doc.fill"];
+            icon.tintColor = mine ? UIColor.whiteColor : UIColor.secondaryLabelColor;
+            icon.translatesAutoresizingMaskIntoConstraints = NO;
+            UILabel *fl = [UILabel new];
+            fl.text = name; fl.font = [UIFont systemFontOfSize:13]; fl.numberOfLines = 1;
+            fl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            fl.textColor = mine ? UIColor.whiteColor : UIColor.labelColor;
+            fl.translatesAutoresizingMaskIntoConstraints = NO;
+            card.translatesAutoresizingMaskIntoConstraints = NO;
+            [card addSubview:icon]; [card addSubview:fl];
+            [card.widthAnchor constraintLessThanOrEqualToConstant:230].active = YES;
+            [NSLayoutConstraint activateConstraints:@[
+                [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:8],
+                [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+                [icon.widthAnchor constraintEqualToConstant:16], [icon.heightAnchor constraintEqualToConstant:16],
+                [fl.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:6],
+                [fl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-8],
+                [fl.topAnchor constraintEqualToAnchor:card.topAnchor constant:6],
+                [fl.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-6]]];
+            [inner addObject:card];
+        }
+    }
+    if (text.length) {
+        UILabel *l = [UILabel new];
+        l.text = text; l.numberOfLines = 0; l.font = [UIFont systemFontOfSize:15];
+        l.textColor = mine ? UIColor.whiteColor : UIColor.labelColor;
+        [inner addObject:l];
+    }
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:inner];
+    content.axis = UILayoutConstraintAxisVertical; content.spacing = 6;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [bubble addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
-        [l.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:10],
-        [l.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
-        [l.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
-        [l.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14]]];
-    // 长按复制:用关联对象把 delegate 挂在气泡上,防止被提前释放
-    PABubbleCopyDelegate *copyDelegate = [PABubbleCopyDelegate new];
-    copyDelegate.text = text;
-    static const void *kCopyDelegateKey = &kCopyDelegateKey;
-    objc_setAssociatedObject(bubble, kCopyDelegateKey, copyDelegate, OBJC_ASSOCIATION_RETAIN);
-    UIContextMenuInteraction *menu = [[UIContextMenuInteraction alloc] initWithDelegate:copyDelegate];
-    [bubble addInteraction:menu];
+        [content.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:10],
+        [content.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
+        [content.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
+        [content.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14]]];
+    // 长按复制:用关联对象把 delegate 挂在气泡上,防止被提前释放(只复制文字,图片不进剪贴板文字里)
+    if (text.length) {
+        PABubbleCopyDelegate *copyDelegate = [PABubbleCopyDelegate new];
+        copyDelegate.text = text;
+        static const void *kCopyDelegateKey = &kCopyDelegateKey;
+        objc_setAssociatedObject(bubble, kCopyDelegateKey, copyDelegate, OBJC_ASSOCIATION_RETAIN);
+        UIContextMenuInteraction *menu = [[UIContextMenuInteraction alloc] initWithDelegate:copyDelegate];
+        [bubble addInteraction:menu];
+    }
     UIView *spacer = [UIView new];
     [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews: mine ? @[spacer, bubble] : @[bubble, spacer]];
     row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentTop; row.spacing = 0;
     return row;
 }
+static UIView *paBubble(NSString *text, BOOL mine) { return paBubble3(text, mine, nil, nil); }
 
 #pragma mark - 界面
 
@@ -1305,8 +1363,12 @@ static void attachRemoveAt(NSUInteger idx) {
 }
 // ---- 聊天气泡:添加一条 + 自动滚到底部;条数过多时裁掉最早的,避免长任务无限占内存 ----
 - (void)addBubble:(NSString *)text mine:(BOOL)mine {
-    if (!text.length) return;
-    [self.chatStack addArrangedSubview:paBubble(text, mine)];
+    [self addBubble:text mine:mine images:nil fileNames:nil];
+}
+// 带图片/文件的气泡(发送任务时用,把当时的附件一起显示在"我方"气泡里)
+- (void)addBubble:(NSString *)text mine:(BOOL)mine images:(NSArray<NSData *> *)images fileNames:(NSArray<NSString *> *)fileNames {
+    if (!text.length && !images.count && !fileNames.count) return;
+    [self.chatStack addArrangedSubview:paBubble3(text, mine, images, fileNames)];
     while (self.chatStack.arrangedSubviews.count > 300) {
         UIView *old = self.chatStack.arrangedSubviews.firstObject;
         [self.chatStack removeArrangedSubview:old];
@@ -1406,11 +1468,15 @@ static void attachRemoveAt(NSUInteger idx) {
     if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
     if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
 NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
-    [self addBubble:task mine:YES];
+    // 发送前先把这次带的图片/文件名取出来,一起显示在"我方"气泡里(不止是文字)
+    NSArray *sentImages = [gAttachImages copy];
+    NSMutableArray *sentFileNames = [NSMutableArray array];
+    for (NSUInteger i = 0; i < gAttachNames.count; i++) if (![gAttachIsImage[i] boolValue]) [sentFileNames addObject:gAttachNames[i]];
+    [self addBubble:task mine:YES images:sentImages fileNames:sentFileNames];
     self.taskTV.text = @""; self.phLabel.hidden = NO;
     [self adjustTaskTVHeight];
     gTaskDisplay = task;
-    gRunImages = [gAttachImages copy];
+    gRunImages = sentImages;
     // 像聊天 App 一样:附件跟这条消息一起发出去后就清空预览,不用每次手动清除
     [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects];
     [gAttachIsImage removeAllObjects]; [gAttachFileBlocks removeAllObjects];
