@@ -1615,7 +1615,7 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
 }
 - (void)onAttach {
     [self.view endEditing:YES];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件会把文字内容放进任务里(支持 txt/md/csv/json/pdf 等文本类文件,也可以选图片文件)" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件支持任意格式——txt/md/csv/json/pdf/docx 能提取文字内容,其他格式会以文件形式添加但模型看不到内容" preferredStyle:UIAlertControllerStyleActionSheet];
     [ac addAction:[UIAlertAction actionWithTitle:@"从相册选图片" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
         cfg.selectionLimit = 5;
@@ -1675,17 +1675,25 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         if ([ext isEqualToString:@"pdf"]) {
             PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
             text = doc.string;
-            if (!text.length) { [self say:[NSString stringWithFormat:@"PDF 里没有可提取的文字(可能是扫描件,请改成图片附上):%@", name]]; continue; }
+            if (!text.length) [self say:[NSString stringWithFormat:@"PDF 里没有可提取的文字(可能是扫描件),已按文件添加,但模型看不到内容:%@", name]];
+        } else if ([ext isEqualToString:@"docx"]) {
+            NSData *d = [NSData dataWithContentsOfURL:url];
+            NSString *dErr = nil;
+            text = d ? docxExtractText(d, &dErr) : nil;
+            if (!text.length) [self say:[NSString stringWithFormat:@"Word 文档没读出文字(%@),已按文件添加,但模型看不到内容:%@", dErr ?: @"未知原因", name]];
         } else {
             text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
             if (!text) {
                 NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
                 text = [NSString stringWithContentsOfURL:url encoding:gb error:nil];
             }
-            if (!text) { [self say:[NSString stringWithFormat:@"暂不支持这种文件(docx、xlsx 等请先转成 txt 或 pdf):%@", name]]; continue; }
+            if (!text) [self say:[NSString stringWithFormat:@"这种文件暂时读不出文字(%@),已按文件添加,但模型看不到内容:%@", ext.length ? ext : @"无扩展名", name]];
         }
+        // 支持所有文件:读不出文字也照样添加(作为"文件型"附件随消息显示),只是模型看不到具体内容。
+        // 注意:gAttachFileBlocks 必须和"文件型附件"的个数、顺序严格一一对应(attachRemoveAt 按下标定位要删哪一块),
+        // 所以这里即使没读出文字也要占一个位置(用空字符串),不能跳过。
         if (text.length > 30000) text = [[text substringToIndex:30000] stringByAppendingString:@"\n……(内容过长,已截断)"];
-        [gAttachFileBlocks addObject:[NSString stringWithFormat:@"--- 文件:%@ ---\n%@\n\n", name, text]];
+        [gAttachFileBlocks addObject:text.length ? [NSString stringWithFormat:@"--- 文件:%@ ---\n%@\n\n", name, text] : @""];
         [gAttachNames addObject:name];
         [gAttachIsImage addObject:@NO];
     }
