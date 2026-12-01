@@ -19,6 +19,7 @@ xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=1
   -framework UIKit -framework Foundation -framework CoreGraphics \
   -framework Vision -framework AVFoundation -framework CoreVideo -framework ReplayKit \
   -framework AudioToolbox -framework UserNotifications -framework Speech -framework PhotosUI -framework PDFKit -framework UniformTypeIdentifiers -framework ImageIO -framework CoreImage \
+  -lz \
   -o "$APP/PhoneAgent" "${MAIN_SRCS[@]}"
 cp Info.plist "$APP/Info.plist"
 cp AppIcon60x60@2x.png AppIcon60x60@3x.png AppIcon1024x1024.png "$APP/"
