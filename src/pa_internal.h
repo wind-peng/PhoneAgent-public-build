@@ -209,3 +209,8 @@ NSString *ocrSelfTest(void (^progress)(NSString *soFar));
 NSString *ocrClearCache(void);
 // v1.0:从 .docx 提取正文文字(自己解 zip + 解 Word XML,不需要第三方库)
 NSString *docxExtractText(NSData *docxData, NSString **err);
+// v1.0:最小化 ZIP 读取(docx.m/xlsx.m 共用)
+NSData *paZipReadEntry(NSData *zip, NSString *entryName, NSString **err);
+NSArray<NSString *> *paZipListEntries(NSData *zip, NSString **err);
+// v1.0:从 .xlsx 提取表格文字(共享字符串表 + 各工作表单元格,拼成 Tab 分隔的文字表格)
+NSString *xlsxExtractText(NSData *xlsxData, NSString **err);
