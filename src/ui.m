@@ -1704,7 +1704,10 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         [self presentViewController:pk animated:YES completion:nil];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"选择文件" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIDocumentPickerViewController *dp = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
+        // asCopy:NO(改动前是 YES):YES 会让系统先把文件"导入/拷贝"一份再交给我们,这个导入过程里系统会对
+        // 压缩包/复合文档类格式(zip、docx 等)做额外处理;越狱环境下这步容易卡死。改成 NO 后系统只给一个
+        // "安全范围资源"引用,不做这层额外导入,需要我们自己在用之前/用完后调用 start/stopAccessingSecurityScopedResource。
+        UIDocumentPickerViewController *dp = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:NO];
         dp.delegate = self;
         dp.allowsMultipleSelection = YES;
         [self presentViewController:dp animated:YES completion:nil];
@@ -1742,9 +1745,12 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     // 先把文件名/图片记下来,解压/解析这些耗时操作放到后台线程,不要卡住主线程——
     // 否则系统选择器的关闭动画会被拖慢甚至卡死,看起来像"点了没反应、回不到主界面"。
+    // asCopy:NO 之后,url 是"安全范围资源"引用(可能在 app 沙盒之外),读取前后要配对调用
+    // start/stopAccessingSecurityScopedResource,否则部分系统上读取会直接失败或拒绝访问。
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray *imgExt = @[@"jpg", @"jpeg", @"png", @"heic", @"gif", @"bmp", @"tiff"];
         for (NSURL *url in urls) {
+            BOOL accessing = [url startAccessingSecurityScopedResource];
             NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
             @try {
                 if ([imgExt containsObject:ext]) {
@@ -1797,6 +1803,9 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self say:[NSString stringWithFormat:@"读取文件时出错(%@):%@", ex.reason ?: @"未知异常", name]];
                 });
+            } @finally {
+                // 配对调用:开始访问过"安全范围资源"就必须结束访问,否则占用的系统资源不会释放
+                if (accessing) [url stopAccessingSecurityScopedResource];
             }
         }
     });
