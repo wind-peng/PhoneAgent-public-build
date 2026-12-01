@@ -1,5 +1,6 @@
 // PhoneAgent:界面
 #import "pa_internal.h"
+#import <objc/runtime.h>
 
 #pragma mark - v1.0 卡片风格(跟随系统深浅色,系统色自动适配,无需额外判断)
 #define PA_CARD_RADIUS 14.0
@@ -33,6 +34,22 @@ static UILabel *paSectionLabel(NSString *text) {
     return l;
 }
 // 聊天气泡:mine=YES 是用户发出的任务(右侧蓝色),否则是执行步骤/系统提示(左侧卡片色)
+// 长按气泡弹出"复制"菜单(原生右键菜单样式),把整条消息文字复制到剪贴板
+@interface PABubbleCopyDelegate : NSObject <UIContextMenuInteractionDelegate>
+@property (nonatomic, copy) NSString *text;
+@end
+@implementation PABubbleCopyDelegate
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
+    NSString *t = self.text;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+        UIAction *copy = [UIAction actionWithTitle:@"复制" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *a) {
+            UIPasteboard.generalPasteboard.string = t ?: @"";
+        }];
+        return [UIMenu menuWithTitle:@"" children:@[copy]];
+    }];
+}
+@end
+
 static UIView *paBubble(NSString *text, BOOL mine) {
     UILabel *l = [UILabel new];
     l.text = text; l.numberOfLines = 0; l.font = [UIFont systemFontOfSize:15];
@@ -43,6 +60,7 @@ static UIView *paBubble(NSString *text, BOOL mine) {
     bubble.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) bubble.layer.cornerCurve = kCACornerCurveContinuous;
     bubble.translatesAutoresizingMaskIntoConstraints = NO;
+    bubble.userInteractionEnabled = YES;
     [bubble addSubview:l];
     [bubble.widthAnchor constraintLessThanOrEqualToConstant:280].active = YES;
     [NSLayoutConstraint activateConstraints:@[
@@ -50,6 +68,13 @@ static UIView *paBubble(NSString *text, BOOL mine) {
         [l.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-10],
         [l.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:14],
         [l.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-14]]];
+    // 长按复制:用关联对象把 delegate 挂在气泡上,防止被提前释放
+    PABubbleCopyDelegate *copyDelegate = [PABubbleCopyDelegate new];
+    copyDelegate.text = text;
+    static const void *kCopyDelegateKey = &kCopyDelegateKey;
+    objc_setAssociatedObject(bubble, kCopyDelegateKey, copyDelegate, OBJC_ASSOCIATION_RETAIN);
+    UIContextMenuInteraction *menu = [[UIContextMenuInteraction alloc] initWithDelegate:copyDelegate];
+    [bubble addInteraction:menu];
     UIView *spacer = [UIView new];
     [spacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews: mine ? @[spacer, bubble] : @[bubble, spacer]];
@@ -871,7 +896,8 @@ static NSData *attachJPEG(UIImage *img) {
     pv.showsMicrophoneButton = NO;
     [pv.widthAnchor constraintEqualToConstant:56].active = YES;
     [pv.heightAnchor constraintEqualToConstant:56].active = YES;
-    gPicker = pv;
+    // 注意:这个按钮只给用户手动点;自动开录屏用的是 VC(主界面)启动时常驻的隐藏实例(见 VC viewDidLoad),
+    // 不要把 gPicker 指向这里——否则没打开过设置页时 gPicker 是空的,自动触发会失效。
     UIStackView *brow = [[UIStackView alloc] initWithArrangedSubviews:@[bl, pv]];
     brow.axis = UILayoutConstraintAxisHorizontal; brow.spacing = 10; brow.alignment = UIStackViewAlignmentCenter;
 
@@ -1081,6 +1107,16 @@ static NSData *attachJPEG(UIImage *img) {
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
         style:UIBarButtonItemStylePlain target:self action:@selector(onSettings)];
     __weak VC *wself = self;
+
+    // ---- 屏幕广播常驻实例:app 启动就建好(隐藏),供自动开录屏使用;必须在这里建,
+    // 不能等用户打开设置页才建,否则小窗黑屏时的自动兜底录屏会找不到 gPicker ----
+    RPSystemBroadcastPickerView *hiddenPicker = [[RPSystemBroadcastPickerView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+    hiddenPicker.preferredExtension = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".broadcast"];
+    hiddenPicker.showsMicrophoneButton = NO;
+    hiddenPicker.alpha = 0.01;
+    hiddenPicker.userInteractionEnabled = NO;
+    [self.view addSubview:hiddenPicker];
+    gPicker = hiddenPicker;
 
     // ---- 聊天记录:执行步骤、提示都以气泡形式滚动显示 ----
     self.chatStack = [UIStackView new];
