@@ -1555,7 +1555,15 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     [messages addObjectsFromArray:gChatHistory];
     NSArray *historySnapshot = [messages copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDictionary *body = @{@"model": model, @"messages": historySnapshot, @"temperature": @0.7, @"max_tokens": @2000};
+        NSMutableDictionary *body = [@{@"model": model, @"messages": historySnapshot, @"temperature": @0.7, @"max_tokens": @2000} mutableCopy];
+        // 聊天模式联网:DeepSeek 和智谱各有自己的联网搜索工具参数,按模型名前缀分别声明(不声明就不会联网,
+        // 这是两家官方 API 的默认行为)。两者字段格式不同,不能共用同一份 tools 数组。
+        NSString *lm = model.lowercaseString;
+        if ([lm hasPrefix:@"deepseek"]) {
+            body[@"tools"] = @[@{@"type": @"deepseek_web_search"}];
+        } else if ([lm hasPrefix:@"glm"]) {
+            body[@"tools"] = @[@{@"type": @"web_search", @"web_search": @{@"enable": @"True"}}];
+        }
         NSString *err = nil;
         NSString *reply = agPostOnce(base, key, body, NO, 60, NULL, &err);
         dispatch_async(dispatch_get_main_queue(), ^{
