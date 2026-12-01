@@ -140,7 +140,19 @@ static UIView *paBubble3(NSString *text, BOOL mine, NSArray<NSData *> *images, N
 }
 static UIView *paBubble(NSString *text, BOOL mine) { return paBubble3(text, mine, nil, nil); }
 
+// ---- 聊天模式(纯问答,不触发任何截图/点击):只在 ui.m 内部维护,不碰 agent.m 的任务执行逻辑 ----
+static NSMutableArray<NSDictionary *> *gChatHistory; // {"role": "user"/"assistant", "content": text}
+static volatile BOOL gChatBusy; // 正在等模型回复,防止重复发送
+static BOOL chatModeOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"chat_mode"]; }
+static void chatModeSet(BOOL on) { [NSUserDefaults.standardUserDefaults setBool:on forKey:@"chat_mode"]; }
+// 聊天模式的系统提示词:明确告诉模型这是纯文字问答,不要输出任务执行相关的格式
+static NSString *chatSystemPrompt(void) {
+    return @"你是用户的聊天助手,进行自然的文字对话。直接用自然语言回答,不要输出任何 JSON、函数调用或任务执行格式。";
+}
+
 #pragma mark - 界面
+
+
 
 // ---- 语音朗读(系统自带的语音合成,中文) ----
 @interface PATTS : NSObject <AVSpeechSynthesizerDelegate>
@@ -1196,6 +1208,9 @@ static void attachRemoveAt(NSUInteger idx) {
     self.title = @"PhoneAgent";
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
         style:UIBarButtonItemStylePlain target:self action:@selector(onSettings)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:chatModeOn() ? @"bubble.left.fill" : @"bolt.fill"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(onToggleChatMode)];
+    if (!gChatHistory) gChatHistory = [NSMutableArray array];
     __weak VC *wself = self;
 
     // ---- 屏幕广播常驻实例:app 启动就建好(隐藏),供自动开录屏使用;必须在这里建,
@@ -1228,7 +1243,7 @@ static void attachRemoveAt(NSUInteger idx) {
     self.taskTVHeight = [self.taskTV.heightAnchor constraintEqualToConstant:40];
     self.taskTVHeight.active = YES;
     self.phLabel = [UILabel new];
-    self.phLabel.text = @"输入任务,比如:打开淘宝,搜索保温杯,加入购物车";
+    self.phLabel.text = chatModeOn() ? @"跟我聊聊吧" : @"输入任务,比如:打开淘宝,搜索保温杯,加入购物车";
     self.phLabel.numberOfLines = 0; self.phLabel.font = [UIFont systemFontOfSize:15]; self.phLabel.textColor = UIColor.placeholderTextColor;
     self.phLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [self.taskTV addSubview:self.phLabel];
@@ -1460,11 +1475,12 @@ static void attachRemoveAt(NSUInteger idx) {
     [self.view endEditing:YES];
     if (self.voice.listening) [self.voice stop];
     [[PATTS shared] stop];
+    NSString *task = [self.taskTV.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!task.length) { [self say:@"请先输入内容(可以用麦克风说)"]; return; }
+    if (chatModeOn()) { [self sendChatMessage:task]; return; }
     if (gAgentRunning) { [self say:@"已有任务在运行"]; return; }
     NSString *key = nil, *base = nil, *model = nil;
     loadLLMConfig(&key, &base, &model);
-    NSString *task = [self.taskTV.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!task.length) { [self say:@"请先输入任务(可以用麦克风说)"]; return; }
     if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
     if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
 NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
@@ -1488,6 +1504,55 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ agentRun(full, base, key, model); });
 }
 - (void)onStop { gAgentRunning = NO; agentRespond(PAReqStop); self.stopBtn.hidden = YES; [self say:@"正在停止任务……"]; }
+// ---- 聊天模式:切换、发送、保存历史(完全绕开 agentRun,不截图不点击,纯文字问答) ----
+- (void)onToggleChatMode {
+    if (gAgentRunning) { [self say:@"任务正在执行,等它结束再切换模式"]; return; }
+    BOOL newOn = !chatModeOn();
+    chatModeSet(newOn);
+    self.navigationItem.leftBarButtonItem.image = [UIImage systemImageNamed:newOn ? @"bubble.left.fill" : @"bolt.fill"];
+    self.phLabel.text = newOn ? @"跟我聊聊吧" : @"输入任务,比如:打开淘宝,搜索保温杯,加入购物车";
+    [self addBubble:newOn ? @"已切换到聊天模式,现在是纯文字问答,不会操作手机" : @"已切换到任务模式,发送的内容会被当作手机操作指令执行" mine:NO];
+}
+// 聊天模式发送:带上最近的对话历史(多轮上下文),直接调用模型的文字接口,不经过 agent.m 的任务执行循环
+- (void)sendChatMessage:(NSString *)task {
+    if (gChatBusy) { [self say:@"上一条还没回复,请等一下"]; return; }
+    NSString *key = nil, *base = nil, *model = nil;
+    loadLLMConfig(&key, &base, &model);
+    if (!key.length) { [self say:@"请先在设置里填写当前所选模型的 API Key"]; return; }
+    if (!base.length || !model.length) { [self say:@"接口地址和模型名都要填(在设置里)"]; return; }
+    NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用户附带的文件内容】\n%@", gAttachText] : task;
+    if (gAttachImages.count) [self say:@"提示:聊天模式暂不支持图片,这次只发了文字"];
+    NSMutableArray *sentFileNames = [NSMutableArray array];
+    for (NSUInteger i = 0; i < gAttachNames.count; i++) if (![gAttachIsImage[i] boolValue]) [sentFileNames addObject:gAttachNames[i]];
+    [self addBubble:task mine:YES images:nil fileNames:sentFileNames];
+    self.taskTV.text = @""; self.phLabel.hidden = NO;
+    [self adjustTaskTVHeight];
+    [gAttachImages removeAllObjects]; [gAttachNames removeAllObjects];
+    [gAttachIsImage removeAllObjects]; [gAttachFileBlocks removeAllObjects];
+    attachRebuildText();
+    [self refreshAttachPreview];
+    [gChatHistory addObject:@{@"role": @"user", @"content": full}];
+    // 历史太长时只保留最近 40 轮,避免每次请求带的上下文无限增长
+    while (gChatHistory.count > 80) [gChatHistory removeObjectAtIndex:0];
+    gChatBusy = YES;
+    NSMutableArray *messages = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": chatSystemPrompt()}];
+    [messages addObjectsFromArray:gChatHistory];
+    NSArray *historySnapshot = [messages copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *body = @{@"model": model, @"messages": historySnapshot, @"temperature": @0.7, @"max_tokens": @2000};
+        NSString *err = nil;
+        NSString *reply = agPostOnce(base, key, body, NO, 60, NULL, &err);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gChatBusy = NO;
+            if (!reply.length) {
+                [self say:[NSString stringWithFormat:@"聊天请求失败:%@", err ?: @"未知错误"]];
+                return;
+            }
+            [gChatHistory addObject:@{@"role": @"assistant", @"content": reply}];
+            [self addBubble:reply mine:NO];
+        });
+    });
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     static BOOL asked;
