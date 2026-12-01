@@ -1751,10 +1751,22 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     NSMutableArray<NSDictionary *> *loaded = [NSMutableArray array]; // {"name":, "ext":, "data": NSData 或 nil}
     for (NSURL *url in urls) {
         NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
-        BOOL accessing = [url startAccessingSecurityScopedResource];
-        NSData *raw = nil;
-        @try { raw = [NSData dataWithContentsOfURL:url]; } @catch (NSException *ex) { raw = nil; }
-        if (accessing) [url stopAccessingSecurityScopedResource];
+        // startAccessingSecurityScopedResource 这套机制是给"标准 App 沙盒"设计的;PhoneAgent 是 TrollStore
+        // 越狱应用,没有走标准沙盒注册,这个 API 可能静默"假成功"(返回值看着没问题,但实际没真正拿到权限),
+        // 读出来就是空数据。换成苹果推荐的 NSFileCoordinator 读取——这是给文档选择器 URL 用的标准方式,
+        // 不依赖沙盒安全范围,直接和系统的文件提供方协商拿到真正可读的文件。
+        NSFileCoordinator *coordinator = [NSFileCoordinator new];
+        NSError *coordErr = nil;
+        __block NSData *raw = nil;
+        [coordinator coordinateReadingItemAtURL:url options:0 error:&coordErr byAccessor:^(NSURL *readURL) {
+            @try { raw = [NSData dataWithContentsOfURL:readURL]; } @catch (NSException *ex) { raw = nil; }
+        }];
+        // 兜底:万一文件协调器这条路也不行,再退回安全范围资源的老办法试一次
+        if (!raw.length) {
+            BOOL accessing = [url startAccessingSecurityScopedResource];
+            @try { raw = [NSData dataWithContentsOfURL:url]; } @catch (NSException *ex) { raw = nil; }
+            if (accessing) [url stopAccessingSecurityScopedResource];
+        }
         [loaded addObject:@{@"name": name, @"ext": ext, @"data": raw ?: NSNull.null}];
     }
     // 读字节已经完成,接下来的解压/解析丢到后台线程,不会卡住界面
