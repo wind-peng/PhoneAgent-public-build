@@ -279,6 +279,55 @@ NSString *agPostOnce(NSString *base, NSString *key, NSDictionary *body, BOOL hon
     return content;
 }
 
+
+// deepseek-v4-pro 专用:走 Responses API(/responses),不是 Chat Completions(/chat/completions)。
+// v4-pro 的官方 web_search 工具只在这个接口下生效,请求体字段名也不一样(input 不是 messages,
+// 系统提示词是单独的 instructions 字段)。返回内容解析:output 数组里挑出 type=="message" 的条目,
+// 把它 content 里 type=="output_text" 的文字拼起来,就是最终回复文字。
+NSString *agPostResponsesOnce(NSString *base, NSString *key, NSDictionary *body, double timeout, NSString **err) {
+    while ([base hasSuffix:@"/"]) base = [base substringToIndex:base.length - 1];
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/responses"]];
+    if (!url) { *err = @"接口地址格式不对"; return nil; }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
+    r.HTTPMethod = @"POST";
+    r.timeoutInterval = timeout > 0 ? timeout : 180;
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [r setValue:[@"Bearer " stringByAppendingString:key ?: @""] forHTTPHeaderField:@"Authorization"];
+    r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    __block NSData *data = nil; __block NSError *e = nil; __block NSInteger code = 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *er) {
+        data = d; e = er;
+        if ([resp isKindOfClass:NSHTTPURLResponse.class]) code = ((NSHTTPURLResponse *)resp).statusCode;
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeout > 0 ? timeout : 180) * NSEC_PER_SEC)));
+    if (e || !data) { *err = [NSString stringWithFormat:@"网络错误:%@", e.localizedDescription ?: @"无数据"]; return nil; }
+    if (code != 200) {
+        NSString *t = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+        *err = [NSString stringWithFormat:@"接口返回 %ld: %@", (long)code, t.length > 300 ? [t substringToIndex:300] : t];
+        return nil;
+    }
+    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![j isKindOfClass:NSDictionary.class]) { *err = @"接口返回格式不认识"; return nil; }
+    if ([j[@"usage"] isKindOfClass:NSDictionary.class]) tokAdd(j[@"usage"]);
+    NSArray *output = j[@"output"];
+    if (![output isKindOfClass:NSArray.class]) { *err = @"接口返回里没有 output 字段"; return nil; }
+    NSMutableString *text = [NSMutableString string];
+    for (NSDictionary *item in output) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        if (![item[@"type"] isEqual:@"message"]) continue; // 跳过 web_search_call 等中间步骤条目,只要最终文字回答
+        NSArray *parts = item[@"content"];
+        if (![parts isKindOfClass:NSArray.class]) continue;
+        for (NSDictionary *p in parts) {
+            if (![p isKindOfClass:NSDictionary.class]) continue;
+            if ([p[@"type"] isEqual:@"output_text"] && [p[@"text"] isKindOfClass:NSString.class]) [text appendString:p[@"text"]];
+        }
+    }
+    if (!text.length) { *err = @"没有解析到回复文字(接口返回格式可能变了)"; return nil; }
+    return text;
+}
 #pragma mark - Token 统计(v0.9.9)
 static long long gTokIn, gTokOut, gTokCache, gTokReason; static int gTokCalls;
 NSString *gTokTag;
