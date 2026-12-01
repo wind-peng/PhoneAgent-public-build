@@ -111,6 +111,7 @@ NSArray *axReadScreen(NSString *frontBid, int *msOut, NSString **howOut); // v0.
 void doLongPress(double x, double y, int ms);
 NSString *bundleForAppName(NSString *name, NSString **info);
 NSString *agPostOnce(NSString *base, NSString *key, NSDictionary *body, BOOL honorStop, double timeout, NSString **finish, NSString **err);
+NSString *agPostResponsesOnce(NSString *base, NSString *key, NSDictionary *body, double timeout, NSString **err); // deepseek-v4-pro 专用,走 /responses 接口(支持官方 web_search 联网工具)
 BOOL llmErrRetryable(NSString *err);
 NSDictionary *callLLM(NSString *base, NSString *key, NSString *model, NSArray *messages, NSString **err);
 NSString *memoryText(void);
