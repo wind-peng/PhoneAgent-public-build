@@ -1726,49 +1726,66 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     }
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSArray *imgExt = @[@"jpg", @"jpeg", @"png", @"heic", @"gif", @"bmp", @"tiff"];
-    for (NSURL *url in urls) {
-        NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
-        if ([imgExt containsObject:ext]) {
-            UIImage *im = [UIImage imageWithContentsOfFile:url.path];
-            NSData *jpg = im ? attachJPEG(im) : nil;
-            if (jpg.length) { [gAttachImages addObject:jpg]; [gAttachNames addObject:name]; [gAttachIsImage addObject:@YES]; }
-            else [self say:[NSString stringWithFormat:@"无法读取图片:%@", name]];
-            continue;
-        }
-        NSString *text = nil;
-        if ([ext isEqualToString:@"pdf"]) {
-            PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
-            text = doc.string;
-            if (!text.length) [self say:[NSString stringWithFormat:@"PDF 里没有可提取的文字(可能是扫描件),已按文件添加,但模型看不到内容:%@", name]];
-        } else if ([ext isEqualToString:@"docx"]) {
-            NSData *d = [NSData dataWithContentsOfURL:url];
-            NSString *dErr = nil;
-            text = d ? docxExtractText(d, &dErr) : nil;
-            if (!text.length) [self say:[NSString stringWithFormat:@"Word 文档没读出文字(%@),已按文件添加,但模型看不到内容:%@", dErr ?: @"未知原因", name]];
-        } else if ([ext isEqualToString:@"xlsx"]) {
-            NSData *d = [NSData dataWithContentsOfURL:url];
-            NSString *xErr = nil;
-            text = d ? xlsxExtractText(d, &xErr) : nil;
-            if (!text.length) [self say:[NSString stringWithFormat:@"Excel 表格没读出数据(%@),已按文件添加,但模型看不到内容:%@", xErr ?: @"未知原因", name]];
-        } else {
-            text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
-            if (!text) {
-                NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
-                text = [NSString stringWithContentsOfURL:url encoding:gb error:nil];
+    // 先把文件名/图片记下来,解压/解析这些耗时操作放到后台线程,不要卡住主线程——
+    // 否则系统选择器的关闭动画会被拖慢甚至卡死,看起来像"点了没反应、回不到主界面"。
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *imgExt = @[@"jpg", @"jpeg", @"png", @"heic", @"gif", @"bmp", @"tiff"];
+        for (NSURL *url in urls) {
+            NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
+            @try {
+                if ([imgExt containsObject:ext]) {
+                    UIImage *im = [UIImage imageWithContentsOfFile:url.path];
+                    NSData *jpg = im ? attachJPEG(im) : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (jpg.length) { [gAttachImages addObject:jpg]; [gAttachNames addObject:name]; [gAttachIsImage addObject:@YES]; [self refreshAttachPreview]; }
+                        else [self say:[NSString stringWithFormat:@"无法读取图片:%@", name]];
+                    });
+                    continue;
+                }
+                NSString *text = nil, *why = nil;
+                if ([ext isEqualToString:@"pdf"]) {
+                    PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
+                    text = doc.string;
+                    if (!text.length) why = @"PDF 里没有可提取的文字(可能是扫描件)";
+                } else if ([ext isEqualToString:@"docx"]) {
+                    NSData *d = [NSData dataWithContentsOfURL:url];
+                    NSString *dErr = nil;
+                    text = d ? docxExtractText(d, &dErr) : nil;
+                    if (!text.length) why = [NSString stringWithFormat:@"Word 文档没读出文字(%@)", dErr ?: @"未知原因"];
+                } else if ([ext isEqualToString:@"xlsx"]) {
+                    NSData *d = [NSData dataWithContentsOfURL:url];
+                    NSString *xErr = nil;
+                    text = d ? xlsxExtractText(d, &xErr) : nil;
+                    if (!text.length) why = [NSString stringWithFormat:@"Excel 表格没读出数据(%@)", xErr ?: @"未知原因"];
+                } else {
+                    text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+                    if (!text) {
+                        NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+                        text = [NSString stringWithContentsOfURL:url encoding:gb error:nil];
+                    }
+                    if (!text) why = [NSString stringWithFormat:@"这种文件暂时读不出文字(%@)", ext.length ? ext : @"无扩展名"];
+                }
+                if (text.length > 30000) text = [[text substringToIndex:30000] stringByAppendingString:@"\n……(内容过长,已截断)"];
+                NSString *block = text.length ? [NSString stringWithFormat:@"--- 文件:%@ ---\n%@\n\n", name, text] : @"";
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    // 支持所有文件:读不出文字也照样添加(作为"文件型"附件随消息显示),只是模型看不到具体内容。
+                    // 注意:gAttachFileBlocks 必须和"文件型附件"的个数、顺序严格一一对应(attachRemoveAt 按下标定位要删哪一块),
+                    // 所以这里即使没读出文字也要占一个位置(用空字符串),不能跳过。
+                    [gAttachFileBlocks addObject:block];
+                    [gAttachNames addObject:name];
+                    [gAttachIsImage addObject:@NO];
+                    attachRebuildText();
+                    [self refreshAttachPreview];
+                    if (why.length) [self say:[NSString stringWithFormat:@"%@,已按文件添加,但模型看不到内容:%@", why, name]];
+                });
+            } @catch (NSException *ex) {
+                // 解压/解析代码万一遇到格式特别怪异的文件出异常,兜底提示,不让整个 App 崩溃
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self say:[NSString stringWithFormat:@"读取文件时出错(%@):%@", ex.reason ?: @"未知异常", name]];
+                });
             }
-            if (!text) [self say:[NSString stringWithFormat:@"这种文件暂时读不出文字(%@),已按文件添加,但模型看不到内容:%@", ext.length ? ext : @"无扩展名", name]];
         }
-        // 支持所有文件:读不出文字也照样添加(作为"文件型"附件随消息显示),只是模型看不到具体内容。
-        // 注意:gAttachFileBlocks 必须和"文件型附件"的个数、顺序严格一一对应(attachRemoveAt 按下标定位要删哪一块),
-        // 所以这里即使没读出文字也要占一个位置(用空字符串),不能跳过。
-        if (text.length > 30000) text = [[text substringToIndex:30000] stringByAppendingString:@"\n……(内容过长,已截断)"];
-        [gAttachFileBlocks addObject:text.length ? [NSString stringWithFormat:@"--- 文件:%@ ---\n%@\n\n", name, text] : @""];
-        [gAttachNames addObject:name];
-        [gAttachIsImage addObject:@NO];
-    }
-    attachRebuildText();
-    [self refreshAttachPreview];
+    });
 }
 @end
 @interface AD : UIResponder <UIApplicationDelegate, UNUserNotificationCenterDelegate>
