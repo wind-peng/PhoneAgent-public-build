@@ -1696,7 +1696,7 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
 }
 - (void)onAttach {
     [self.view endEditing:YES];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件支持任意格式——txt/md/csv/json/pdf/docx/xlsx 能提取文字或表格内容,其他格式会以文件形式添加但模型看不到内容" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件支持任意格式——txt/md/csv/json/pdf/docx/xlsx 能提取文字或表格内容,其他格式会以文件形式添加但模型看不到内容。\n提示:如果文件是从微信、iCloud 云盘等来源直接选的,可能因为还没存到本地而打不开,建议先在“文件”App 里存一份到“我的 iPhone”再选" preferredStyle:UIAlertControllerStyleActionSheet];
     [ac addAction:[UIAlertAction actionWithTitle:@"从相册选图片" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
         cfg.selectionLimit = 5;
@@ -1811,7 +1811,12 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
             NSString *diag = item[@"diag"];
             @try {
                 if (!raw.length) {
-                    dispatch_async(dispatch_get_main_queue(), ^{ [self say:[NSString stringWithFormat:@"没能读到这个文件的内容:%@\n【诊断】%@", name, diag ?: @"(没有诊断信息)"]]; });
+                    // 排查确认:这类失败几乎总是因为文件还停留在来源 App(微信、iCloud Drive 没下载等)的
+                    // 容器里——PhoneAgent 无沙盒运行,但系统对"跨 App 容器读取"有独立的强制访问控制,
+                    // 这不是能靠改读取方式绕开的系统限制,所以换成直接告诉用户怎么操作,而不是甩错误码。
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self say:[NSString stringWithFormat:@"打不开这个文件,大概率是它还留在原来的 App 里(比如微信、iCloud Drive)没有存到手机本地。\n解决办法:在“文件”App 里把它存一份到“我的 iPhone”,再重新选一次就能添加成功了。\n%@", name]];
+                    });
                     continue;
                 }
                 if ([imgExt containsObject:ext]) {
