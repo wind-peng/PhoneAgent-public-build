@@ -1758,25 +1758,33 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
         NSFileCoordinator *coordinator = [NSFileCoordinator new];
         NSError *coordErr = nil;
         __block NSData *raw = nil;
+        __block NSException *readEx = nil;
         [coordinator coordinateReadingItemAtURL:url options:0 error:&coordErr byAccessor:^(NSURL *readURL) {
-            @try { raw = [NSData dataWithContentsOfURL:readURL]; } @catch (NSException *ex) { raw = nil; }
+            @try { raw = [NSData dataWithContentsOfURL:readURL]; } @catch (NSException *ex) { readEx = ex; raw = nil; }
         }];
+        NSMutableString *diag = [NSMutableString string]; // 诊断日志:记下每一步实际发生了什么,读不到时直接显示给用户看
+        [diag appendFormat:@"文件协调器:%@", raw.length ? [NSString stringWithFormat:@"成功,%lu 字节", (unsigned long)raw.length] :
+            (coordErr ? [NSString stringWithFormat:@"失败(%@)", coordErr.localizedDescription] : (readEx ? [NSString stringWithFormat:@"异常(%@)", readEx.reason] : @"没拿到数据(无具体错误)"))];
         // 兜底:万一文件协调器这条路也不行,再退回安全范围资源的老办法试一次
         if (!raw.length) {
             BOOL accessing = [url startAccessingSecurityScopedResource];
-            @try { raw = [NSData dataWithContentsOfURL:url]; } @catch (NSException *ex) { raw = nil; }
+            NSError *readErr2 = nil;
+            @try { raw = [NSData dataWithContentsOfURL:url options:0 error:&readErr2]; } @catch (NSException *ex) { readErr2 = nil; raw = nil; [diag appendFormat:@";安全范围资源:异常(%@)", ex.reason]; }
+            if (!raw.length && readErr2) [diag appendFormat:@";安全范围资源:失败(accessing=%@,%@)", accessing ? @"YES" : @"NO", readErr2.localizedDescription];
+            else if (!raw.length) [diag appendFormat:@";安全范围资源:没拿到数据(accessing=%@)", accessing ? @"YES" : @"NO"];
             if (accessing) [url stopAccessingSecurityScopedResource];
         }
-        [loaded addObject:@{@"name": name, @"ext": ext, @"data": raw ?: NSNull.null}];
+        [loaded addObject:@{@"name": name, @"ext": ext, @"data": raw ?: NSNull.null, @"diag": diag}];
     }
     // 读字节已经完成,接下来的解压/解析丢到后台线程,不会卡住界面
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         for (NSDictionary *item in loaded) {
             NSString *name = item[@"name"], *ext = item[@"ext"];
             NSData *raw = [item[@"data"] isKindOfClass:NSData.class] ? item[@"data"] : nil;
+            NSString *diag = item[@"diag"];
             @try {
                 if (!raw.length) {
-                    dispatch_async(dispatch_get_main_queue(), ^{ [self say:[NSString stringWithFormat:@"没能读到这个文件的内容(可能没有访问权限):%@", name]]; });
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self say:[NSString stringWithFormat:@"没能读到这个文件的内容:%@\n【诊断】%@", name, diag ?: @"(没有诊断信息)"]]; });
                     continue;
                 }
                 if ([imgExt containsObject:ext]) {
