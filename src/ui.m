@@ -1615,7 +1615,7 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
 }
 - (void)onAttach {
     [self.view endEditing:YES];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件支持任意格式——txt/md/csv/json/pdf/docx 能提取文字内容,其他格式会以文件形式添加但模型看不到内容" preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"附件" message:@"图片会随任务发给模型(需要所选模型支持看图);文件支持任意格式——txt/md/csv/json/pdf/docx/xlsx 能提取文字或表格内容,其他格式会以文件形式添加但模型看不到内容" preferredStyle:UIAlertControllerStyleActionSheet];
     [ac addAction:[UIAlertAction actionWithTitle:@"从相册选图片" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
         cfg.selectionLimit = 5;
@@ -1681,6 +1681,11 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
             NSString *dErr = nil;
             text = d ? docxExtractText(d, &dErr) : nil;
             if (!text.length) [self say:[NSString stringWithFormat:@"Word 文档没读出文字(%@),已按文件添加,但模型看不到内容:%@", dErr ?: @"未知原因", name]];
+        } else if ([ext isEqualToString:@"xlsx"]) {
+            NSData *d = [NSData dataWithContentsOfURL:url];
+            NSString *xErr = nil;
+            text = d ? xlsxExtractText(d, &xErr) : nil;
+            if (!text.length) [self say:[NSString stringWithFormat:@"Excel 表格没读出数据(%@),已按文件添加,但模型看不到内容:%@", xErr ?: @"未知原因", name]];
         } else {
             text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
             if (!text) {
