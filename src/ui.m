@@ -784,7 +784,7 @@ static NSData *attachJPEG(UIImage *img) {
 @end
 
 @interface VC : UIViewController <UITextViewDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
-@property (nonatomic, strong) UIButton *micBtn;
+@property (nonatomic, strong) UIButton *micBtn, *stopBtn;
 @property (nonatomic, strong) UITextView *taskTV;
 @property (nonatomic, strong) UILabel *phLabel, *attLabel;
 @property (nonatomic, strong) UIScrollView *chatScroll;
@@ -1061,6 +1061,18 @@ static NSData *attachJPEG(UIImage *img) {
     [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+// 输入条上的圆形图标按钮,统一用 SF Symbols(矢量图标,不依赖 emoji 字体渲染,32x32 固定大小不会被挤压)
+- (UIButton *)iconBtn:(NSString *)symbolName action:(SEL)a {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
+    UIImage *img = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+    [b setImage:img forState:UIControlStateNormal];
+    b.imageView.contentMode = UIViewContentModeCenter;
+    [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
+    [b.widthAnchor constraintEqualToConstant:32].active = YES;
+    [b.heightAnchor constraintEqualToConstant:32].active = YES;
+    return b;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -1099,32 +1111,29 @@ static NSData *attachJPEG(UIImage *img) {
         [self.phLabel.leadingAnchor constraintEqualToAnchor:self.taskTV.leadingAnchor constant:4],
         [self.phLabel.widthAnchor constraintEqualToAnchor:self.taskTV.widthAnchor constant:-12]]];
 
-    self.micBtn = [self btn:@"🎤" action:@selector(onMic)];
-    UIButton *attBtn = [self btn:@"＋" action:@selector(onAttach)];
-    attBtn.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightRegular];
+    // 图标统一用系统 SF Symbols(不依赖 emoji 字体,渲染稳定、矢量清晰),每个都固定 32x32,不会被挤压变形
+    self.micBtn = [self iconBtn:@"mic.fill" action:@selector(onMic)];
+    self.micBtn.tintColor = UIColor.labelColor;
+    UIButton *attBtn = [self iconBtn:@"plus" action:@selector(onAttach)];
     attBtn.backgroundColor = UIColor.tertiarySystemFillColor;
+    attBtn.tintColor = UIColor.labelColor;
     attBtn.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) attBtn.layer.cornerCurve = kCACornerCurveContinuous;
-    [attBtn.widthAnchor constraintEqualToConstant:32].active = YES;
-    [attBtn.heightAnchor constraintEqualToConstant:32].active = YES;
-    UIButton *sendBtn = [self btn:@"➤" action:@selector(onStart)];
+    UIButton *sendBtn = [self iconBtn:@"arrow.up" action:@selector(onStart)];
     sendBtn.backgroundColor = UIColor.systemBlueColor;
-    [sendBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    sendBtn.tintColor = UIColor.whiteColor;
     sendBtn.layer.cornerRadius = 16;
     if (@available(iOS 13.0, *)) sendBtn.layer.cornerCurve = kCACornerCurveContinuous;
-    [sendBtn.widthAnchor constraintEqualToConstant:32].active = YES;
-    [sendBtn.heightAnchor constraintEqualToConstant:32].active = YES;
-    UIButton *stopBtn = [self btn:@"⏹" action:@selector(onStop)];
-    [stopBtn setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
-    for (UIButton *b in @[self.micBtn, stopBtn]) [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [attBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [sendBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    self.stopBtn = [self iconBtn:@"stop.fill" action:@selector(onStop)];
+    self.stopBtn.tintColor = UIColor.systemRedColor;
+    self.stopBtn.hidden = YES; // 只在任务运行时显示,平时让麦克风按钮有足够空间
+    for (UIButton *b in @[self.micBtn, attBtn, sendBtn, self.stopBtn]) [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
     self.attLabel = [UILabel new];
     self.attLabel.numberOfLines = 0; self.attLabel.font = [UIFont systemFontOfSize:12]; self.attLabel.textColor = UIColor.secondaryLabelColor;
     self.attLabel.hidden = YES;
 
-    UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[attBtn, self.taskTV, self.micBtn, stopBtn, sendBtn]];
+    UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[attBtn, self.taskTV, self.micBtn, self.stopBtn, sendBtn]];
     inputRow.axis = UILayoutConstraintAxisHorizontal; inputRow.alignment = UIStackViewAlignmentCenter; inputRow.spacing = 8;
     UIStackView *inputBarStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.attLabel, inputRow]];
     inputBarStack.axis = UILayoutConstraintAxisVertical; inputBarStack.spacing = 6;
@@ -1177,6 +1186,7 @@ static NSData *attachJPEG(UIImage *img) {
                                                 usingBlock:^(NSNotification *n) { [wself setClosingOverlay:[n.object boolValue]]; }];
     [NSNotificationCenter.defaultCenter addObserverForName:@"pa.showResult" object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *n) {
+        wself.stopBtn.hidden = YES;
         [wself showResult:[n.object description]];
         NSUserDefaults *ud1 = NSUserDefaults.standardUserDefaults;
         BOOL force = [n.userInfo[@"speak"] boolValue]; // 小窗模式不跳回时一定播报
@@ -1191,7 +1201,9 @@ static NSData *attachJPEG(UIImage *img) {
         [wself adjustTaskTVHeight];
     };
     self.voice.onState = ^(BOOL listening, NSString *msg) {
-        [wself.micBtn setTitle:listening ? @"⏹" : @"🎤" forState:UIControlStateNormal];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
+        [wself.micBtn setImage:[UIImage systemImageNamed:listening ? @"stop.circle.fill" : @"mic.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+        wself.micBtn.tintColor = listening ? UIColor.systemRedColor : UIColor.labelColor;
         if (msg.length && !listening) [wself say:msg];
     };
 
@@ -1320,9 +1332,10 @@ static NSData *attachJPEG(UIImage *img) {
     gRunImages = [gAttachImages copy];
     if (!gPlayer) setKeepAlive(YES);
     if (!broadcastAlive() && !winEnabled()) [self say:@"提醒:屏幕广播还没开,没有广播会截屏失败"];
+    self.stopBtn.hidden = NO;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ agentRun(full, base, key, model); });
 }
-- (void)onStop { gAgentRunning = NO; agentRespond(PAReqStop); [self say:@"正在停止任务……"]; }
+- (void)onStop { gAgentRunning = NO; agentRespond(PAReqStop); self.stopBtn.hidden = YES; [self say:@"正在停止任务……"]; }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     static BOOL asked;
