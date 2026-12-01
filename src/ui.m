@@ -1598,6 +1598,9 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
             // 它走的是上面 isV4Pro 分支)调用时接口会直接 400 拒绝,所以这里必须精确匹配,不能用前缀判断。
             if ([lm isEqualToString:@"deepseek-flash"]) {
                 body[@"tools"] = @[@{@"type": @"deepseek_web_search"}];
+                // thinking 必须显式声明,不能让接口用默认值:disabled=普通联网搜索,enabled=深度思考搜索
+                // (会自己多轮搜索、打开网页、在网页里查找文字再回答)。聊天模式默认用普通搜索,响应更快。
+                body[@"thinking"] = @{@"type": @"disabled"};
             } else if ([lm hasPrefix:@"glm"]) {
                 body[@"tools"] = @[@{@"type": @"web_search", @"web_search": @{@"enable": @"True"}}];
             }
