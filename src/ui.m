@@ -1743,18 +1743,32 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
     }
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    // 先把文件名/图片记下来,解压/解析这些耗时操作放到后台线程,不要卡住主线程——
-    // 否则系统选择器的关闭动画会被拖慢甚至卡死,看起来像"点了没反应、回不到主界面"。
-    // asCopy:NO 之后,url 是"安全范围资源"引用(可能在 app 沙盒之外),读取前后要配对调用
-    // start/stopAccessingSecurityScopedResource,否则部分系统上读取会直接失败或拒绝访问。
+    // asCopy:NO 之后 url 是"安全范围资源"引用,这个访问权限只在本方法被调用的这个同步窗口内保证有效——
+    // 如果把"开始访问权限+读文件"这一步也丢进 dispatch_async 延迟执行,等后台代码真正跑起来时权限可能已经过期,
+    // 会读到空数据却不报错(之前就是这样卡在这里)。所以这里必须同步、立刻把每个文件的原始字节读进内存,
+    // 读完就可以结束访问权限;真正耗时的解压/解析,再用已经读到的字节在后台线程做。
+    NSArray *imgExt = @[@"jpg", @"jpeg", @"png", @"heic", @"gif", @"bmp", @"tiff"];
+    NSMutableArray<NSDictionary *> *loaded = [NSMutableArray array]; // {"name":, "ext":, "data": NSData 或 nil}
+    for (NSURL *url in urls) {
+        NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
+        BOOL accessing = [url startAccessingSecurityScopedResource];
+        NSData *raw = nil;
+        @try { raw = [NSData dataWithContentsOfURL:url]; } @catch (NSException *ex) { raw = nil; }
+        if (accessing) [url stopAccessingSecurityScopedResource];
+        [loaded addObject:@{@"name": name, @"ext": ext, @"data": raw ?: NSNull.null}];
+    }
+    // 读字节已经完成,接下来的解压/解析丢到后台线程,不会卡住界面
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray *imgExt = @[@"jpg", @"jpeg", @"png", @"heic", @"gif", @"bmp", @"tiff"];
-        for (NSURL *url in urls) {
-            BOOL accessing = [url startAccessingSecurityScopedResource];
-            NSString *ext = url.pathExtension.lowercaseString, *name = url.lastPathComponent;
+        for (NSDictionary *item in loaded) {
+            NSString *name = item[@"name"], *ext = item[@"ext"];
+            NSData *raw = [item[@"data"] isKindOfClass:NSData.class] ? item[@"data"] : nil;
             @try {
+                if (!raw.length) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self say:[NSString stringWithFormat:@"没能读到这个文件的内容(可能没有访问权限):%@", name]]; });
+                    continue;
+                }
                 if ([imgExt containsObject:ext]) {
-                    UIImage *im = [UIImage imageWithContentsOfFile:url.path];
+                    UIImage *im = [UIImage imageWithData:raw];
                     NSData *jpg = im ? attachJPEG(im) : nil;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (jpg.length) { [gAttachImages addObject:jpg]; [gAttachNames addObject:name]; [gAttachIsImage addObject:@YES]; [self refreshAttachPreview]; }
@@ -1764,24 +1778,22 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
                 }
                 NSString *text = nil, *why = nil;
                 if ([ext isEqualToString:@"pdf"]) {
-                    PDFDocument *doc = [[PDFDocument alloc] initWithURL:url];
+                    PDFDocument *doc = [[PDFDocument alloc] initWithData:raw];
                     text = doc.string;
                     if (!text.length) why = @"PDF 里没有可提取的文字(可能是扫描件)";
                 } else if ([ext isEqualToString:@"docx"]) {
-                    NSData *d = [NSData dataWithContentsOfURL:url];
                     NSString *dErr = nil;
-                    text = d ? docxExtractText(d, &dErr) : nil;
+                    text = docxExtractText(raw, &dErr);
                     if (!text.length) why = [NSString stringWithFormat:@"Word 文档没读出文字(%@)", dErr ?: @"未知原因"];
                 } else if ([ext isEqualToString:@"xlsx"]) {
-                    NSData *d = [NSData dataWithContentsOfURL:url];
                     NSString *xErr = nil;
-                    text = d ? xlsxExtractText(d, &xErr) : nil;
+                    text = xlsxExtractText(raw, &xErr);
                     if (!text.length) why = [NSString stringWithFormat:@"Excel 表格没读出数据(%@)", xErr ?: @"未知原因"];
                 } else {
-                    text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+                    text = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
                     if (!text) {
                         NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
-                        text = [NSString stringWithContentsOfURL:url encoding:gb error:nil];
+                        text = [[NSString alloc] initWithData:raw encoding:gb];
                     }
                     if (!text) why = [NSString stringWithFormat:@"这种文件暂时读不出文字(%@)", ext.length ? ext : @"无扩展名"];
                 }
@@ -1803,9 +1815,6 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self say:[NSString stringWithFormat:@"读取文件时出错(%@):%@", ex.reason ?: @"未知异常", name]];
                 });
-            } @finally {
-                // 配对调用:开始访问过"安全范围资源"就必须结束访问,否则占用的系统资源不会释放
-                if (accessing) [url stopAccessingSecurityScopedResource];
             }
         }
     });
