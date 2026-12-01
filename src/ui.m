@@ -1,6 +1,8 @@
 // PhoneAgent:界面
 #import "pa_internal.h"
 #import <objc/runtime.h>
+#import <fcntl.h>
+#import <errno.h>
 
 #pragma mark - v1.0 卡片风格(跟随系统深浅色,系统色自动适配,无需额外判断)
 #define PA_CARD_RADIUS 14.0
@@ -1773,6 +1775,31 @@ NSString *full = gAttachText.length ? [task stringByAppendingFormat:@"\n\n【用
             if (!raw.length && readErr2) [diag appendFormat:@";安全范围资源:失败(accessing=%@,%@)", accessing ? @"YES" : @"NO", readErr2.localizedDescription];
             else if (!raw.length) [diag appendFormat:@";安全范围资源:没拿到数据(accessing=%@)", accessing ? @"YES" : @"NO"];
             if (accessing) [url stopAccessingSecurityScopedResource];
+        }
+        // 第三层兜底:PhoneAgent 这个 App 整体是无沙盒/无容器运行的(entitlements 里
+        // com.apple.private.security.no-sandbox),而 NSFileCoordinator / 安全范围资源这套机制
+        // 本质是"沙盒扩展钥匙交接",是设计给有沙盒容器的 App 用的——我们没有容器去接这把钥匙,
+        // 所以上面两条路径在系统层面报"没有权限"并不代表文件真的不可读,可能只是 Foundation 这层
+        // 的权限校验不认我们这种无沙盒进程。这里直接用最底层的 POSIX open()/read() 系统调用,
+        // 跳过 Foundation 的这层校验,看能不能真的读到字节。
+        if (!raw.length) {
+            const char *rawPath = url.fileSystemRepresentation ?: url.path.fileSystemRepresentation;
+            if (rawPath) {
+                int fd = open(rawPath, O_RDONLY);
+                if (fd >= 0) {
+                    NSMutableData *buf = [NSMutableData data];
+                    uint8_t chunk[65536];
+                    ssize_t n;
+                    while ((n = read(fd, chunk, sizeof chunk)) > 0) [buf appendBytes:chunk length:(NSUInteger)n];
+                    close(fd);
+                    if (buf.length) { raw = buf; [diag appendFormat:@";POSIX 直读:成功,%lu 字节", (unsigned long)buf.length]; }
+                    else [diag appendFormat:@";POSIX 直读:打开成功但读到 0 字节"];
+                } else {
+                    [diag appendFormat:@";POSIX 直读:open 失败(errno=%d,%s)", errno, strerror(errno)];
+                }
+            } else {
+                [diag appendString:@";POSIX 直读:拿不到文件系统路径"];
+            }
         }
         [loaded addObject:@{@"name": name, @"ext": ext, @"data": raw ?: NSNull.null, @"diag": diag}];
     }
