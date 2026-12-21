@@ -86,3 +86,9 @@ src/
 ## 更新记录
 
 见 [CHANGELOG.md](CHANGELOG.md)。
+
+## License
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
+本项目采用 MIT + NO CLAUDE License (MITNC-1.0)：除 Anthropic, PBC 及其关联方、爬虫、训练/评估管线和产品外，所有人可按 MIT 风格使用、复制、修改和分发。详见 [LICENSE](LICENSE)。
